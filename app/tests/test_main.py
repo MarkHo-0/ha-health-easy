@@ -44,10 +44,20 @@ class AppTests(unittest.TestCase):
         config = (Path(__file__).parents[1] / "config.yaml").read_text(
             encoding="utf-8"
         )
+        manifest = json.loads(
+            (
+                Path(__file__).parents[2]
+                / "custom_components"
+                / "health_easy"
+                / "manifest.json"
+            ).read_text(encoding="utf-8")
+        )
 
         self.assertIn("apk add --no-cache bluez python3 py3-pip", dockerfile)
         self.assertIn("COPY *.py schema.sql ./", dockerfile)
         self.assertIn('panel_title: "Health"', config)
+        self.assertIn(f'version: "{main.APP_VERSION}"', config)
+        self.assertEqual(manifest["version"], main.APP_VERSION)
 
     def test_theme_follows_system_dark_mode(self):
         stylesheet = (Path(__file__).parents[1] / "static" / "app.css").read_text(
