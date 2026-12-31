@@ -2,7 +2,10 @@ import threading
 import unittest
 
 from event import EventBus
-from ha_status_listener import HomeAssistantStatusListener
+from ha_status_listener import (
+    HomeAssistantButtonListener,
+    HomeAssistantStatusListener,
+)
 
 
 class EventBusTests(unittest.TestCase):
@@ -78,6 +81,33 @@ class EventBusTests(unittest.TestCase):
                 ("AA:BB:CC:DD:EE:FF", True),
                 ("AA:BB:CC:DD:EE:FF", True),
             ],
+        )
+
+    def test_home_assistant_listener_forwards_confirm_button_events(self):
+        bus = EventBus()
+        received = []
+        updated = threading.Event()
+
+        def send_button(address, event_type, duration):
+            received.append((address, event_type, duration))
+            updated.set()
+
+        listener = HomeAssistantButtonListener(send_button, bus, retry_seconds=0.01)
+        listener.start()
+        try:
+            bus.emit(
+                "confirm_button",
+                mac_address="AA:BB:CC:DD:EE:FF",
+                event_type="long_pressed",
+                duration_seconds=1.25,
+            )
+            self.assertTrue(updated.wait(timeout=2))
+        finally:
+            listener.stop()
+
+        self.assertEqual(
+            received,
+            [("AA:BB:CC:DD:EE:FF", "long_pressed", 1.25)],
         )
 
 

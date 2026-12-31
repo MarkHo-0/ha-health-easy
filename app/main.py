@@ -18,7 +18,10 @@ from werkzeug.middleware.proxy_fix import ProxyFix
 
 from ble_service import BLEManager
 from devices import DEVICE_MODULES, er307uwb, fg2415lb
-from ha_status_listener import HomeAssistantStatusListener
+from ha_status_listener import (
+    HomeAssistantButtonListener,
+    HomeAssistantStatusListener,
+)
 import person as person_manager
 
 
@@ -460,7 +463,19 @@ def send_device_online_status(address, online):
     )
 
 
+def send_device_button_event(address, event_type, duration_seconds):
+    call_home_assistant_webhook(
+        {
+            "action": "set_button_event",
+            "mac_address": address,
+            "event_type": event_type,
+            "duration_seconds": duration_seconds,
+        }
+    )
+
+
 ha_status_listener = HomeAssistantStatusListener(send_device_online_status)
+ha_button_listener = HomeAssistantButtonListener(send_device_button_event)
 
 
 @app.before_request
@@ -724,6 +739,7 @@ if __name__ == "__main__":
     ble_manager.load_registered_devices(registered_devices())
     if os.environ.get("SUPERVISOR_TOKEN"):
         ha_status_listener.start()
+        ha_button_listener.start()
     ble_manager.start()
     if os.environ.get("SUPERVISOR_TOKEN"):
         threading.Thread(

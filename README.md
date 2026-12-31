@@ -10,7 +10,7 @@ The App is designed for shared households. Administrators register supported dev
 - View live measurement progress and device-specific result pages.
 - Save scale and tape-measure history without sending measurement data to an external service.
 - Link scale user IDs to Home Assistant Persons for multi-user attribution.
-- Keep Home Assistant's entity list focused by exposing only one `Online` binary sensor per registered device.
+- Keep Home Assistant's entity list focused by exposing an `Online` binary sensor per registered device and a `Confirm Button` sensor for tape measures.
 
 ## Supported devices
 
@@ -38,6 +38,6 @@ Home Assistant creates a one-time persistent notification with these steps after
 - An administrator can start a three-minute device scan, then add a discovered device.
 - All users can use registered devices and view their measurement pages.
 - Scale user IDs can be linked to Home Assistant Persons. Scale and tape measurements are managed in Health Easy, not as individual Home Assistant entities.
-- Home Assistant creates one `Online` connectivity binary sensor for each registered device.
+- Home Assistant creates an `Online` connectivity binary sensor for each registered device and a `Confirm Button` sensor for tape measures. The button exposes `pressed` and `long_pressed` states and emits `health_easy_confirm_button` automation events.
 
 For development, tests, architecture, and data details, see the [developer guide](DEVELOPMENT.md).

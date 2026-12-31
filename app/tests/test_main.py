@@ -746,6 +746,25 @@ class AppTests(unittest.TestCase):
             },
         )
 
+    def test_confirm_button_posts_event_to_home_assistant_webhook(self):
+        with patch.object(
+            main,
+            "call_home_assistant_webhook",
+            return_value={"result": "ok"},
+        ) as webhook:
+            main.send_device_button_event(
+                "AA:BB:CC:DD:EE:FF", "long_pressed", 1.2
+            )
+
+        webhook.assert_called_once_with(
+            {
+                "action": "set_button_event",
+                "mac_address": "AA:BB:CC:DD:EE:FF",
+                "event_type": "long_pressed",
+                "duration_seconds": 1.2,
+            }
+        )
+
     def test_webhook_accepts_wrapped_response(self):
         response = Mock()
         response.__enter__ = Mock(return_value=response)

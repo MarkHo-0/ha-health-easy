@@ -15,6 +15,8 @@ from .const import (
     DOMAIN,
     OPTION_SIDEBAR_NOTICE_SHOWN,
     PLATFORMS,
+    EVENT_CONFIRM_BUTTON,
+    SIGNAL_CONFIRM_BUTTON,
     SIGNAL_DEVICE_ADDED,
     SIGNAL_DEVICE_ONLINE,
 )
@@ -25,7 +27,10 @@ SUPPORTED_MODELS = {"FG2415LB": "scale", "ER307UWB": "ruler"}
 
 
 async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
-    hass.data.setdefault(DOMAIN, {})[entry.entry_id] = {"online": {}}
+    hass.data.setdefault(DOMAIN, {})[entry.entry_id] = {
+        "online": {},
+        "button_events": {},
+    }
     if not entry.options.get(OPTION_SIDEBAR_NOTICE_SHOWN):
         if hass.config.language.casefold().startswith("zh"):
             title = "開啟 Health Easy"
@@ -145,6 +150,55 @@ async def async_handle_device(
         entry_data["online"][normalized_address] = online
         async_dispatcher_send(
             hass, SIGNAL_DEVICE_ONLINE, normalized_address, online
+        )
+        return Response(
+            text=json.dumps({"result": "ok"}),
+            content_type="application/json",
+        )
+    if payload.get("action") == "set_button_event":
+        event_type = payload.get("event_type")
+        duration = payload.get("duration_seconds")
+        if (
+            not isinstance(address, str)
+            or not MAC_PATTERN.fullmatch(address)
+            or event_type not in {"pressed", "long_pressed"}
+            or not isinstance(duration, (int, float))
+            or isinstance(duration, bool)
+            or duration < 0
+        ):
+            return Response(status=400)
+        normalized_address = address.upper()
+        device_registry = dr.async_get(hass)
+        registered_device = device_registry.async_get_device(
+            {(DOMAIN, normalized_address)}
+        )
+        if (
+            registered_device is None
+            or entry_id not in registered_device.config_entries
+            or registered_device.model != "ER307UWB"
+        ):
+            return Response(status=404)
+        entry_data = hass.data.get(DOMAIN, {}).get(entry_id)
+        if entry_data is None:
+            return Response(status=503)
+        previous = entry_data["button_events"].get(normalized_address, {})
+        event = {
+            "event_type": event_type,
+            "duration_seconds": float(duration),
+            "sequence": previous.get("sequence", 0) + 1,
+        }
+        entry_data["button_events"][normalized_address] = event
+        async_dispatcher_send(
+            hass, SIGNAL_CONFIRM_BUTTON, normalized_address, event_type
+        )
+        hass.bus.async_fire(
+            EVENT_CONFIRM_BUTTON,
+            {
+                "mac_address": normalized_address,
+                "event_type": event_type,
+                "duration_seconds": float(duration),
+                "sequence": event["sequence"],
+            },
         )
         return Response(
             text=json.dumps({"result": "ok"}),

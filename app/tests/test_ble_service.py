@@ -249,6 +249,60 @@ class BLEServiceTests(unittest.TestCase):
         self.assertTrue(live["button_pressed"])
         self.assertEqual(len(self.manager.pending_ruler_snapshot(address)), 1)
 
+    def test_ruler_confirm_button_emits_short_and_long_press_events(self):
+        address = "AA:BB:CC:DD:EE:FF"
+        reading = {
+            "length_cm": 150.0,
+            "length_mm": 1500.0,
+            "length_inch": 59.06,
+            "length_ft": 4,
+            "length_ft_in": 11.06,
+        }
+        with (
+            patch(
+                "ble_service.time.monotonic",
+                side_effect=[100.0, 100.2, 101.3],
+            ),
+            patch("ble_service.event_bus.emit") as emit,
+        ):
+            self.manager._collect_ruler_measurement(
+                address, {**reading, "button_pressed": True}
+            )
+            self.manager._collect_ruler_measurement(
+                address, {**reading, "button_pressed": False}
+            )
+            self.manager._collect_ruler_measurement(
+                address, {**reading, "button_pressed": False}
+            )
+
+        emit.assert_called_once_with(
+            "confirm_button",
+            mac_address=address,
+            event_type="pressed",
+            duration_seconds=0.0,
+        )
+
+        with (
+            patch(
+                "ble_service.time.monotonic",
+                side_effect=[200.0, 201.0],
+            ),
+            patch("ble_service.event_bus.emit") as emit,
+        ):
+            self.manager._collect_ruler_measurement(
+                address, {**reading, "button_pressed": True}
+            )
+            self.manager._collect_ruler_measurement(
+                address, {**reading, "button_pressed": True}
+            )
+
+        emit.assert_called_once_with(
+            "confirm_button",
+            mac_address=address,
+            event_type="long_pressed",
+            duration_seconds=1.0,
+        )
+
     def test_ruler_initialization_writes_after_subscribe_delay(self):
         address = "AA:BB:CC:DD:EE:FF"
         characteristic = object()

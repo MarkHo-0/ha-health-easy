@@ -19,6 +19,7 @@ from event import event_bus
 
 
 DISCOVERY_SECONDS = 180
+RULER_LONG_PRESS_SECONDS = 1.0
 PASSIVE_ADVERTISEMENT_PATTERNS = [
     (0, 0xFF, b"\xAC"),
     (0, 0xFF, b"\xCA"),
@@ -52,6 +53,9 @@ class BLEManager:
         self._next_ruler_reading_id = 1
         self._ruler_locked: dict[str, bool] = {}
         self._ruler_unlocked_since: dict[str, float | None] = {}
+        self._ruler_button_started: dict[str, float] = {}
+        self._ruler_button_last_pressed: dict[str, float] = {}
+        self._ruler_long_press_emitted: set[str] = set()
 
     def load_registered_devices(self, devices: list[dict[str, Any]]) -> None:
         with self._state_lock:
@@ -366,6 +370,7 @@ class BLEManager:
             self._retry_after[address] = time.monotonic() + 3
             if connected:
                 event_bus.emit("disconnected", mac_address=address)
+                self._reset_ruler_interaction(address)
                 if self.status_snapshot_for(address) != "disconnected":
                     self._set_status(address, "disconnected")
             with self._weight_lock:
@@ -658,9 +663,25 @@ class BLEManager:
                 self._ruler_unlocked_since[normalized_address] = now
             elif now - self._ruler_unlocked_since[normalized_address] >= 1:
                 self._ruler_locked[normalized_address] = False
+                self._complete_ruler_button(normalized_address)
             return
 
         self._ruler_unlocked_since[normalized_address] = None
+        started_at = self._ruler_button_started.setdefault(
+            normalized_address, now
+        )
+        self._ruler_button_last_pressed[normalized_address] = now
+        if (
+            now - started_at >= RULER_LONG_PRESS_SECONDS
+            and normalized_address not in self._ruler_long_press_emitted
+        ):
+            self._ruler_long_press_emitted.add(normalized_address)
+            event_bus.emit(
+                "confirm_button",
+                mac_address=normalized_address,
+                event_type="long_pressed",
+                duration_seconds=now - started_at,
+            )
         if self._ruler_locked.get(normalized_address, False):
             return
 
@@ -679,6 +700,32 @@ class BLEManager:
             )
             self._next_ruler_reading_id += 1
         self._ruler_locked[normalized_address] = True
+
+    def _complete_ruler_button(self, address: str) -> None:
+        started_at = self._ruler_button_started.pop(address, None)
+        last_pressed_at = self._ruler_button_last_pressed.pop(address, None)
+        long_press_emitted = address in self._ruler_long_press_emitted
+        self._ruler_long_press_emitted.discard(address)
+        if started_at is None or last_pressed_at is None or long_press_emitted:
+            return
+        event_bus.emit(
+            "confirm_button",
+            mac_address=address,
+            event_type=(
+                "long_pressed"
+                if last_pressed_at - started_at >= RULER_LONG_PRESS_SECONDS
+                else "pressed"
+            ),
+            duration_seconds=last_pressed_at - started_at,
+        )
+
+    def _reset_ruler_interaction(self, address: str) -> None:
+        normalized_address = address.upper()
+        self._ruler_locked.pop(normalized_address, None)
+        self._ruler_unlocked_since.pop(normalized_address, None)
+        self._ruler_button_started.pop(normalized_address, None)
+        self._ruler_button_last_pressed.pop(normalized_address, None)
+        self._ruler_long_press_emitted.discard(normalized_address)
 
     def _enqueue(
         self, address: str, reading_type: str, reading: dict[str, Any]
