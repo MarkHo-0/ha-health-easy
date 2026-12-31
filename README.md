@@ -1,5 +1,7 @@
 # Health Easy
 
+![Health Easy icon](app/icon.png)
+
 Health Easy is a local health-device manager for Home Assistant. It combines a lightweight Home Assistant integration with a full-featured Web App: the integration tracks whether registered devices are online, while the App handles Bluetooth discovery, device connections, measurement workflows, local history, and Person binding.
 
 The App is designed for shared households. Administrators register supported devices, and every Home Assistant user can use them through dedicated scale and tape-measure pages. Measurements stay organized in Health Easy instead of creating a separate sensor for every value in Home Assistant.
