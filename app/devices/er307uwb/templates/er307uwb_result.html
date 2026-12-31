@@ -1,0 +1,18 @@
+{% extends "device_page.html" %}
+
+{% block device_content %}
+  <section class="device-card measurement-card">
+    <h2 data-i18n="ruler.result.title">Ruler measurement results</h2>
+    <p class="reading" data-i18n="ruler.result.count" data-count="{{ result.measurement_count }}">{{ result.measurement_count }} readings</p>
+    <p class="reading-meta">
+      <span data-i18n="ruler.result.confirmedAt">Confirmed at: </span>{{- result.confirmed_at -}}
+    </p>
+    <ul class="pending-readings">
+      {% for measurement in result.measurements %}
+        <li>
+          {{ measurement.length_cm }} cm · {{ measurement.measured_at }}
+        </li>
+      {% endfor %}
+    </ul>
+  </section>
+{% endblock %}

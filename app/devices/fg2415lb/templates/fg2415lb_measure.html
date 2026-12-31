@@ -1,0 +1,17 @@
+{% extends "device_page.html" %}
+
+{% block device_content %}
+  <section class="device-card measurement-card">
+    <h2 data-i18n="scale.measure.title">Measurement progress</h2>
+    <p class="reading" id="scale-live-weight" data-i18n="scale.waitingWeight">Waiting for weight</p>
+    <p class="reading-meta" id="scale-phase" data-i18n="scale.waitingInstruction">Confirm the scale is connected, then step onto it.</p>
+    <p class="reading-meta" id="scale-user"></p>
+    <p class="electrode-values" id="scale-electrodes"></p>
+    <button class="confirm-button" id="scale-confirm" type="button" disabled data-i18n="scale.confirmResult">Confirm and view result</button>
+  </section>
+{% endblock %}
+
+{% block page_scripts %}
+  <script src="{{ url_for('static', filename='measurement_page.js') }}"></script>
+  <script src="{{ url_for(device_view.static_endpoint, filename='measure.js') }}"></script>
+{% endblock %}

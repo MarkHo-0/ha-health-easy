@@ -1,0 +1,32 @@
+<!doctype html>
+<html lang="{{ app_language }}">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>{{ device_view.name }} · Health Easy</title>
+    <link rel="stylesheet" href="{{ url_for('static', filename='app.css') }}">
+    <link rel="stylesheet" href="{{ url_for(device_view.static_endpoint, filename='device.css') }}">
+  </head>
+  <body>
+    <main
+      class="panel"
+      id="measurement-page"
+      data-address="{{ device_view.mac_address }}"
+      data-status-url="{{ url_for('api_status') }}"
+      data-measurement-url="{{ url_for('api_device_measurement', address=device_view.mac_address) }}"
+      data-confirm-url="{{ url_for('api_confirm_device_measurement', address=device_view.mac_address) }}"
+    >
+      <a class="page-back" href="{{ url_for('index') }}" data-i18n="device.back">Back to devices</a>
+      <div class="eyebrow">{{ device_view.model }}</div>
+      <h1>{{ device_view.name }}</h1>
+      <p class="intro">{{ device_view.mac_address }}</p>
+      <p class="device-connection-state" id="device-connection-state" aria-live="polite" data-i18n="device.connectionLoading">Checking BLE connection…</p>
+      <p class="database-state" id="page-status"></p>
+      {% block device_content %}{% endblock %}
+    </main>
+    <script src="{{ url_for('static', filename='i18n/' ~ app_language ~ '.js') }}"></script>
+    <script src="{{ url_for('static', filename='i18n.js') }}"></script>
+    <script src="{{ url_for('static', filename='device_status.js') }}"></script>
+    {% block page_scripts %}{% endblock %}
+  </body>
+</html>

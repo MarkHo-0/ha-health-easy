@@ -1,0 +1,8 @@
+.electrode-values {
+  margin: 12px 0 0;
+  color: #53627a;
+  font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
+  font-size: 11px;
+  line-height: 1.6;
+  overflow-wrap: anywhere;
+}

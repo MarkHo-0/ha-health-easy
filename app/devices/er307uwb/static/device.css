@@ -1,0 +1,28 @@
+.pending-readings {
+  max-height: 150px;
+  margin: 10px 0;
+  padding-left: 20px;
+  overflow-y: auto;
+  color: #53627a;
+  font-size: 12px;
+}
+
+.confirm-button {
+  width: 100%;
+  margin-top: 8px;
+  padding: 10px 12px;
+  border: 0;
+  border-radius: 9px;
+  background: #315fbd;
+  color: white;
+  font: inherit;
+  font-size: 13px;
+  font-weight: 650;
+  cursor: pointer;
+}
+
+.confirm-button:disabled {
+  background: #dce3ed;
+  color: #758196;
+  cursor: default;
+}

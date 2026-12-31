@@ -1,0 +1,831 @@
+import json
+import os
+import sqlite3
+import tempfile
+import unittest
+from contextlib import closing
+from pathlib import Path
+from unittest.mock import Mock, patch
+
+import main
+
+
+class AppTests(unittest.TestCase):
+    def setUp(self):
+        self.client = main.app.test_client()
+        self.home_assistant_language = main.home_assistant_language
+        language = patch.object(main, "home_assistant_language", return_value="en")
+        language.start()
+        self.addCleanup(language.stop)
+
+    def test_ingress_page_uses_relative_assets(self):
+        response = self.client.get("/")
+
+        self.assertEqual(response.status_code, 200)
+        self.assertIn(b'<html lang="en">', response.data)
+        self.assertIn(b'href="static/app.css"', response.data)
+        self.assertIn(b'src="static/i18n/en.js"', response.data)
+        self.assertIn(b'src="static/i18n.js"', response.data)
+        self.assertNotIn(b"static/i18n/zh-Hant.js", response.data)
+        self.assertLess(
+            response.data.index(b"static/i18n/en.js"),
+            response.data.index(b"static/i18n.js"),
+        )
+        self.assertIn(b'src="static/app.js"', response.data)
+        self.assertNotIn(b"language-select", response.data)
+        self.assertIn(b'id="registered-devices"', response.data)
+
+    def test_app_uses_home_assistant_language(self):
+        with patch.object(main, "home_assistant_language", return_value="zh-Hant"):
+            response = self.client.get("/")
+
+        self.assertEqual(response.status_code, 200)
+        self.assertIn('<html lang="zh-Hant">'.encode("utf-8"), response.data)
+        self.assertIn(b"static/i18n/zh-Hant.js", response.data)
+        self.assertNotIn(b"static/i18n/en.js", response.data)
+
+    def test_only_admins_see_device_discovery_controls(self):
+        supervisor = {"REMOTE_ADDR": "172.30.32.2"}
+        with patch.dict(os.environ, {"HA_INGRESS_ONLY": "true"}):
+            admin = self.client.get(
+                "/",
+                headers={"X-Remote-User-Groups": "system-users,system-admin"},
+                environ_overrides=supervisor,
+            )
+            non_admin = self.client.get(
+                "/",
+                headers={"X-Remote-User-Groups": "system-users"},
+                environ_overrides=supervisor,
+            )
+
+        self.assertIn(b'id="discovery-toggle"', admin.data)
+        self.assertNotIn(b'id="discovery-toggle"', non_admin.data)
+        self.assertIn(b'id="registered-devices"', non_admin.data)
+        self.assertIn(b'data-is-admin="false"', non_admin.data)
+
+    def test_admin_identity_header_is_not_trusted_outside_ingress(self):
+        with patch.dict(os.environ, {"HA_INGRESS_ONLY": "false"}):
+            response = self.client.get(
+                "/",
+                headers={"X-Remote-User-Groups": "system-admin"},
+            )
+
+        self.assertEqual(response.status_code, 200)
+        self.assertNotIn(b'id="discovery-toggle"', response.data)
+
+    def test_unsupported_home_assistant_language_falls_back_to_english(self):
+        with patch.object(
+            main,
+            "call_home_assistant_webhook",
+            return_value={"result": "ok", "language": "fr"},
+        ):
+            language = self.home_assistant_language()
+
+        self.assertEqual(language, "en")
+
+    def test_home_assistant_language_falls_back_when_webhook_is_unavailable(self):
+        with patch.object(
+            main,
+            "call_home_assistant_webhook",
+            side_effect=main.HomeAssistantSyncError("Integration is unavailable."),
+        ):
+            language = self.home_assistant_language()
+
+        self.assertEqual(language, "en")
+
+    def test_home_assistant_language_comes_from_integration_webhook(self):
+        with patch.object(
+            main,
+            "call_home_assistant_webhook",
+            return_value={"result": "ok", "language": "zh-Hant"},
+        ) as webhook:
+            language = self.home_assistant_language()
+
+        self.assertEqual(language, "zh-Hant")
+        webhook.assert_called_once_with({"action": "get_language"})
+
+    def test_scale_measurement_page_shows_two_stage_flow(self):
+        device = {
+            "mac_address": "AA:BB:CC:DD:EE:FF",
+            "name": "FG2415LB",
+            "model": "FG2415LB",
+            "kind": "scale",
+        }
+        with (
+            patch.object(main, "get_registered_device", return_value=device),
+            patch.object(main.ble_manager, "start_scale_measurement") as start,
+        ):
+            response = self.client.get("/devices/AA:BB:CC:DD:EE:FF/measure")
+
+        self.assertEqual(response.status_code, 200)
+        self.assertIn(b"Waiting for weight", response.data)
+        self.assertNotIn(b"language-select", response.data)
+        self.assertIn(b"static/i18n/en.js", response.data)
+        self.assertIn(b"static/i18n.js", response.data)
+        self.assertIn(b'id="device-connection-state"', response.data)
+        self.assertIn(b'data-status-url="/api/status"', response.data)
+        self.assertIn(b"static/device_status.js", response.data)
+        self.assertIn(b"/device-assets/fg2415lb/measure.js", response.data)
+        start.assert_called_once_with(device["mac_address"])
+
+    def test_person_binding_is_saved_and_returned(self):
+        with tempfile.TemporaryDirectory() as directory:
+            with patch.object(
+                main, "DB_PATH", str(Path(directory) / "health_easy.sqlite3")
+            ):
+                main.initialize_database()
+                with patch.object(
+                    main,
+                    "call_home_assistant_webhook",
+                    return_value={
+                        "result": "ok",
+                        "people": [
+                            {
+                                "entity_id": "person.mark",
+                                "name": "Mark",
+                                "picture": "/api/image/serve/mark/512x512",
+                            }
+                        ],
+                    },
+                ):
+                    response = self.client.put(
+                        "/api/persons/scale/306856",
+                        json={"person_entity_id": "person.mark"},
+                    )
+
+                with closing(main.connect_database()) as connection:
+                    binding = main.person_manager.get_binding(
+                        connection, "scale", "306856"
+                    )
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json["binding"]["name"], "Mark")
+        self.assertEqual(response.json["binding"]["source"], "scale")
+        self.assertEqual(response.json["binding"]["external_id"], "306856")
+        self.assertEqual(
+            response.json["binding"]["picture"],
+            "/api/image/serve/mark/512x512",
+        )
+        self.assertEqual(binding["person_entity_id"], "person.mark")
+        self.assertEqual(binding["person_name"], "Mark")
+
+    def test_person_bindings_are_namespaced_by_source(self):
+        with tempfile.TemporaryDirectory() as directory:
+            with patch.object(
+                main, "DB_PATH", str(Path(directory) / "health_easy.sqlite3")
+            ):
+                main.initialize_database()
+                with closing(main.connect_database()) as connection:
+                    with connection:
+                        main.person_manager.save_binding(
+                            connection,
+                            "scale",
+                            "123",
+                            "person.scale_user",
+                            "Scale User",
+                            "2026-12-30T12:00:00+00:00",
+                        )
+                        main.person_manager.save_binding(
+                            connection,
+                            "another_device",
+                            "123",
+                            "person.other_user",
+                            "Other User",
+                            "2026-12-30T12:00:01+00:00",
+                        )
+                    scale_binding = main.person_manager.get_binding(
+                        connection, "scale", "123"
+                    )
+                    other_binding = main.person_manager.get_binding(
+                        connection, "another_device", "123"
+                    )
+
+        self.assertEqual(scale_binding["person_entity_id"], "person.scale_user")
+        self.assertEqual(other_binding["person_entity_id"], "person.other_user")
+
+    def test_guest_user_cannot_be_bound(self):
+        with patch.object(main, "call_home_assistant_webhook") as get_people:
+            response = self.client.put(
+                "/api/persons/scale/0",
+                json={"person_entity_id": "person.mark"},
+            )
+
+        self.assertEqual(response.status_code, 400)
+        self.assertEqual(response.json["error"], "guest_user_cannot_be_bound")
+        get_people.assert_not_called()
+
+    def test_home_assistant_people_endpoint_returns_person_entities(self):
+        people = [
+            {
+                "entity_id": "person.mark",
+                "name": "Mark",
+                "picture": "/api/image/serve/mark/512x512",
+            }
+        ]
+        with patch.object(
+            main,
+            "call_home_assistant_webhook",
+            return_value={"result": "ok", "people": people},
+        ):
+            response = self.client.get("/api/persons")
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json["people"], people)
+
+    def test_home_assistant_people_endpoint_ignores_external_picture_urls(self):
+        people = [
+            {
+                "entity_id": "person.mark",
+                "name": "Mark",
+                "picture": "https://example.com/avatar.png",
+            }
+        ]
+        with patch.object(
+            main,
+            "call_home_assistant_webhook",
+            return_value={"result": "ok", "people": people},
+        ):
+            response = self.client.get("/api/persons")
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(
+            response.json["people"],
+            [{"entity_id": "person.mark", "name": "Mark"}],
+        )
+
+    def test_scale_result_page_uses_saved_person_binding(self):
+        device = {
+            "mac_address": "AA:BB:CC:DD:EE:FF",
+            "name": "FG2415LB",
+            "model": "FG2415LB",
+            "kind": "scale",
+        }
+        measurement = {
+            "mac_address": device["mac_address"],
+            "user_id": 306856,
+            "weight_kg": 66.6,
+            "bfa_type": 37,
+            "command": "0xA7",
+            "device_timestamp": 1700000000,
+            "raw_electrodes": [1000],
+            "electrodes_ohm": [100.0],
+            "received_at": "2026-12-30T12:00:00+00:00",
+        }
+        with tempfile.TemporaryDirectory() as directory:
+            with patch.object(
+                main, "DB_PATH", str(Path(directory) / "health_easy.sqlite3")
+            ):
+                main.initialize_database()
+                result_id = main.persist_scale_measurement(measurement)
+                with closing(main.connect_database()) as connection:
+                    with connection:
+                        main.person_manager.save_binding(
+                            connection,
+                            "scale",
+                            "306856",
+                            "person.mark",
+                            "Mark",
+                            "2026-12-30T12:00:00+00:00",
+                        )
+                with patch.object(main, "get_registered_device", return_value=device):
+                    response = self.client.get(
+                        f"/devices/{device['mac_address']}/result/{result_id}"
+                    )
+
+        self.assertEqual(response.status_code, 200)
+        self.assertIn(b"Mark", response.data)
+        self.assertIn(b"userId 306856", response.data)
+        self.assertIn(b'id="person-profile"', response.data)
+        self.assertIn(b'data-person-id="person.mark"', response.data)
+        self.assertIn(b"api/persons", response.data)
+        self.assertIn(b"static/person_binding.js", response.data)
+
+    def test_scale_result_page_requests_first_person_binding(self):
+        device = {
+            "mac_address": "AA:BB:CC:DD:EE:FF",
+            "name": "FG2415LB",
+            "model": "FG2415LB",
+            "kind": "scale",
+        }
+        measurement = {
+            "mac_address": device["mac_address"],
+            "user_id": 306856,
+            "weight_kg": 66.6,
+            "bfa_type": 37,
+            "command": "0xA7",
+            "device_timestamp": 1700000000,
+            "raw_electrodes": [1000],
+            "electrodes_ohm": [100.0],
+            "received_at": "2026-12-30T12:00:00+00:00",
+        }
+        with tempfile.TemporaryDirectory() as directory:
+            with patch.object(
+                main, "DB_PATH", str(Path(directory) / "health_easy.sqlite3")
+            ):
+                main.initialize_database()
+                result_id = main.persist_scale_measurement(measurement)
+                with patch.object(main, "get_registered_device", return_value=device):
+                    response = self.client.get(
+                        f"/devices/{device['mac_address']}/result/{result_id}"
+                    )
+
+        self.assertEqual(response.status_code, 200)
+        self.assertIn(b"Choose the Home Assistant Person linked to this identifier", response.data)
+        self.assertIn(b"306856", response.data)
+        self.assertIn(b'id="person-select"', response.data)
+        self.assertIn(b"person_binding.js", response.data)
+
+    def test_scale_confirmation_waits_until_result_is_persisted(self):
+        device = {
+            "mac_address": "AA:BB:CC:DD:EE:FF",
+            "name": "FG2415LB",
+            "model": "FG2415LB",
+            "kind": "scale",
+        }
+        with (
+            patch.object(main, "get_registered_device", return_value=device),
+            patch.object(
+                main.ble_manager,
+                "scale_measurement_snapshot",
+                return_value={"stage": "complete", "result_id": None},
+            ),
+        ):
+            response = self.client.post(
+                f"/api/devices/{device['mac_address']}/confirm"
+            )
+
+        self.assertEqual(response.status_code, 409)
+        self.assertEqual(response.json["error"], "scale_measurement_not_complete")
+
+    def test_scale_confirmation_saves_stable_weight_only(self):
+        device = {
+            "mac_address": "AA:BB:CC:DD:EE:FF",
+            "name": "FG2415LB",
+            "model": "FG2415LB",
+            "kind": "scale",
+        }
+        measurement = {
+            "stage": "body_composition",
+            "stable_kg": 66.6,
+            "result_id": None,
+        }
+        with (
+            patch.object(main, "get_registered_device", return_value=device),
+            patch.object(
+                main.ble_manager,
+                "scale_measurement_snapshot",
+                return_value=measurement,
+            ),
+            patch.object(
+                main.ble_manager,
+                "persist_scale_weight_only",
+                return_value=23,
+            ) as save_weight,
+        ):
+            response = self.client.post(
+                f"/api/devices/{device['mac_address']}/confirm"
+            )
+
+        self.assertEqual(response.status_code, 200)
+        self.assertIn(
+            f"/devices/{device['mac_address']}/result/23".encode("ascii"),
+            response.data,
+        )
+        save_weight.assert_called_once_with(device["mac_address"])
+
+    def test_ruler_confirmation_returns_the_result_page_url(self):
+        address = "AA:BB:CC:DD:EE:FF"
+        device = {
+            "mac_address": address,
+            "name": "ER307UWB",
+            "model": "ER307UWB",
+            "kind": "ruler",
+        }
+        pending = [
+            {
+                "id": 1,
+                "mac_address": address,
+                "length_cm": 150.0,
+                "length_mm": 1500.0,
+                "measured_at": "2026-12-30T12:00:00+00:00",
+            },
+        ]
+        with tempfile.TemporaryDirectory() as directory:
+            with patch.object(
+                main, "DB_PATH", str(Path(directory) / "health_easy.sqlite3")
+            ):
+                main.initialize_database()
+                with (
+                    patch.object(main, "get_registered_device", return_value=device),
+                    patch.object(
+                        main.ble_manager,
+                        "pending_ruler_snapshot",
+                        return_value=pending,
+                    ),
+                    patch.object(
+                        main.ble_manager, "remove_ruler_readings"
+                    ) as remove,
+                ):
+                    response = self.client.post(f"/api/devices/{address}/confirm")
+
+        self.assertEqual(response.status_code, 200)
+        self.assertIn(f"/devices/{address}/result/".encode("ascii"), response.data)
+        remove.assert_called_once_with([1])
+
+    def test_database_creates_device_and_measurement_tables(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "health_easy.sqlite3"
+            with patch.object(main, "DB_PATH", str(path)):
+                main.initialize_database()
+
+            with closing(sqlite3.connect(path)) as connection:
+                tables = {
+                    row[0]
+                    for row in connection.execute(
+                        "SELECT name FROM sqlite_master "
+                        "WHERE type = 'table' AND name NOT LIKE 'sqlite_%'"
+                    )
+                }
+                device_columns = {
+                    row[1] for row in connection.execute("PRAGMA table_info(devices)")
+                }
+                scale_columns = {
+                    row[1]
+                    for row in connection.execute(
+                        "PRAGMA table_info(scale_measurements)"
+                    )
+                }
+
+        self.assertEqual(
+            tables,
+            {
+                "devices",
+                "scale_measurements",
+                "ruler_batches",
+                "person_bindings",
+            },
+        )
+        self.assertIn("home_assistant_registered", device_columns)
+        self.assertNotIn("weight_stable", scale_columns)
+
+    def test_scale_measurement_is_persisted_and_returned(self):
+        measurement = {
+            "mac_address": "AA:BB:CC:DD:EE:FF",
+            "user_id": 306856,
+            "weight_kg": 66.6,
+            "bfa_type": 37,
+            "command": "0xA7",
+            "device_timestamp": 1700000000,
+            "raw_electrodes": [1000, 1001],
+            "electrodes_ohm": [100.0, 100.1],
+            "received_at": "2026-12-30T12:00:00+00:00",
+        }
+        with tempfile.TemporaryDirectory() as directory:
+            with patch.object(
+                main, "DB_PATH", str(Path(directory) / "health_easy.sqlite3")
+            ):
+                main.initialize_database()
+                main.persist_scale_measurement(measurement)
+                response = self.client.get("/api/readings")
+
+        saved = response.json["scale_measurement"]
+        self.assertEqual(saved["mac_address"], "AA:BB:CC:DD:EE:FF")
+        self.assertEqual(saved["user_id"], 306856)
+        self.assertEqual(saved["weight_kg"], 66.6)
+        self.assertNotIn("weight_stable", saved)
+        self.assertEqual(saved["electrodes_ohm"], [100.0, 100.1])
+
+    def test_weight_only_scale_measurement_is_persisted_and_returned(self):
+        measurement = {
+            "mac_address": "AA:BB:CC:DD:EE:FF",
+            "user_id": None,
+            "weight_kg": 66.6,
+            "bfa_type": None,
+            "command": None,
+            "device_timestamp": None,
+            "raw_electrodes": [],
+            "electrodes_ohm": [],
+            "received_at": "2026-12-30T12:00:00+00:00",
+        }
+        with tempfile.TemporaryDirectory() as directory:
+            with patch.object(
+                main, "DB_PATH", str(Path(directory) / "health_easy.sqlite3")
+            ):
+                main.initialize_database()
+                main.persist_scale_measurement(measurement)
+                response = self.client.get("/api/readings")
+
+        saved = response.json["scale_measurement"]
+        self.assertIsNone(saved["user_id"])
+        self.assertEqual(saved["weight_kg"], 66.6)
+        self.assertIsNone(saved["command"])
+        self.assertEqual(saved["electrodes_ohm"], [])
+
+    def test_weight_only_scale_result_does_not_prompt_for_person_binding(self):
+        device = {
+            "mac_address": "AA:BB:CC:DD:EE:FF",
+            "name": "FG2415LB",
+            "model": "FG2415LB",
+            "kind": "scale",
+        }
+        measurement = {
+            "mac_address": device["mac_address"],
+            "user_id": None,
+            "weight_kg": 66.6,
+            "bfa_type": None,
+            "command": None,
+            "device_timestamp": None,
+            "raw_electrodes": [],
+            "electrodes_ohm": [],
+            "received_at": "2026-12-30T12:00:00+00:00",
+        }
+        with tempfile.TemporaryDirectory() as directory:
+            with patch.object(
+                main, "DB_PATH", str(Path(directory) / "health_easy.sqlite3")
+            ):
+                main.initialize_database()
+                result_id = main.persist_scale_measurement(measurement)
+                with patch.object(main, "get_registered_device", return_value=device):
+                    response = self.client.get(
+                        f"/devices/{device['mac_address']}/result/{result_id}"
+                    )
+
+        self.assertEqual(response.status_code, 200)
+        self.assertIn(b"66.60 kg", response.data)
+        self.assertIn(b"Weight-only result", response.data)
+        self.assertIn(b'data-i18n="scale.result.weightOnly"', response.data)
+        self.assertNotIn(b"userId", response.data)
+        self.assertNotIn(b"person_binding.js", response.data)
+
+    def test_ruler_confirm_saves_pending_measurements_as_one_batch(self):
+        pending = [
+            {
+                "id": 1,
+                "mac_address": "AA:BB:CC:DD:EE:FF",
+                "length_cm": 150.0,
+                "length_mm": 1500.0,
+                "measured_at": "2026-12-30T12:00:00+00:00",
+            },
+            {
+                "id": 2,
+                "mac_address": "AA:BB:CC:DD:EE:FF",
+                "length_cm": 151.2,
+                "length_mm": 1512.0,
+                "measured_at": "2026-12-30T12:01:00+00:00",
+            },
+        ]
+        with tempfile.TemporaryDirectory() as directory:
+            with patch.object(
+                main, "DB_PATH", str(Path(directory) / "health_easy.sqlite3")
+            ):
+                main.initialize_database()
+                with (
+                    patch.object(
+                        main.ble_manager, "pending_ruler_snapshot", return_value=pending
+                    ),
+                    patch.object(main.ble_manager, "remove_ruler_readings") as remove,
+                ):
+                    response = self.client.post("/api/ruler/confirm")
+
+                with closing(sqlite3.connect(main.DB_PATH)) as connection:
+                    row = connection.execute(
+                        "SELECT measurement_count, measurements_json FROM ruler_batches"
+                    ).fetchone()
+
+        self.assertEqual(response.status_code, 201)
+        self.assertEqual(response.json["saved_count"], 2)
+        self.assertEqual(row[0], 2)
+        self.assertIn("2026-12-30T12:01:00+00:00", row[1])
+        self.assertIn("AA:BB:CC:DD:EE:FF", row[1])
+        remove.assert_called_once_with([1, 2])
+
+    def test_confirm_discovery_saves_device_and_syncs_to_home_assistant(self):
+        candidate = {
+            "address": "AA:BB:CC:DD:EE:FF",
+            "name": "FG2415LB",
+            "model": "FG2415LB",
+            "kind": "scale",
+            "manufacturer": "ICOMON",
+            "rssi": -40,
+        }
+        with tempfile.TemporaryDirectory() as directory:
+            with patch.object(
+                main, "DB_PATH", str(Path(directory) / "health_easy.sqlite3")
+            ):
+                main.initialize_database()
+                with (
+                    patch.dict(os.environ, {"HA_INGRESS_ONLY": "true"}),
+                    patch.object(
+                        main.ble_manager, "candidate_snapshot", return_value=candidate
+                    ),
+                    patch.object(main, "send_device_to_home_assistant") as send_device,
+                    patch.object(main.ble_manager, "register_device") as register,
+                ):
+                    response = self.client.post(
+                        "/api/discovery/confirm",
+                        json={"address": "aa:bb:cc:dd:ee:ff"},
+                        headers={"X-Remote-User-Groups": "system-admin"},
+                        environ_overrides={"REMOTE_ADDR": "172.30.32.2"},
+                    )
+
+                saved = main.get_registered_device("AA:BB:CC:DD:EE:FF")
+
+        self.assertEqual(response.status_code, 201)
+        self.assertEqual(saved["model"], "FG2415LB")
+        self.assertTrue(saved["home_assistant_registered"])
+        self.assertTrue(response.json["home_assistant_registered"])
+        send_device.assert_called_once()
+        register.assert_called_once()
+
+    def test_supervisor_discovery_announces_one_integration_webhook(self):
+        response = Mock()
+        response.__enter__ = Mock(return_value=response)
+        response.__exit__ = Mock(return_value=False)
+        response.read.return_value = b'{"result":"ok","data":{"uuid":"discovery-uuid"}}'
+
+        with (
+            patch.dict(os.environ, {"SUPERVISOR_TOKEN": "test-token"}),
+            patch.object(main, "urlopen", return_value=response) as urlopen,
+        ):
+            discovery_uuid = main.publish_integration_discovery("a" * 64)
+
+        supervisor_request = urlopen.call_args.args[0]
+        self.assertEqual(supervisor_request.full_url, "http://supervisor/discovery")
+        self.assertEqual(supervisor_request.get_method(), "POST")
+        self.assertEqual(
+            json.loads(supervisor_request.data),
+            {
+                "service": "health_easy",
+                "config": {"webhook_id": "a" * 64},
+            },
+        )
+        self.assertEqual(discovery_uuid, "discovery-uuid")
+
+    def test_webhook_id_is_stable_for_the_same_supervisor_token(self):
+        with patch.dict(os.environ, {"SUPERVISOR_TOKEN": "test-token"}):
+            first = main.home_assistant_webhook_id()
+            second = main.home_assistant_webhook_id()
+
+        self.assertEqual(first, second)
+        self.assertEqual(len(first), 64)
+
+    def test_device_sync_posts_to_local_home_assistant_webhook(self):
+        response = Mock()
+        response.__enter__ = Mock(return_value=response)
+        response.__exit__ = Mock(return_value=False)
+        response.read.return_value = b'{"result":"ok"}'
+        device = {
+            "mac_address": "AA:BB:CC:DD:EE:FF",
+            "model": "FG2415LB",
+            "name": "FG2415LB",
+            "manufacturer": "ICOMON",
+            "kind": "scale",
+        }
+
+        with (
+            patch.dict(os.environ, {"SUPERVISOR_TOKEN": "test-token"}),
+            patch.object(main, "urlopen", return_value=response) as urlopen,
+        ):
+            webhook_id = main.home_assistant_webhook_id()
+            main.send_device_to_home_assistant(device)
+
+        webhook_request = urlopen.call_args.args[0]
+        self.assertEqual(
+            webhook_request.full_url,
+            f"http://homeassistant:8123/api/webhook/{webhook_id}",
+        )
+        self.assertEqual(webhook_request.get_method(), "POST")
+        self.assertEqual(
+            json.loads(webhook_request.data),
+            {
+                "mac_address": "AA:BB:CC:DD:EE:FF",
+                "model": "FG2415LB",
+                "name": "FG2415LB",
+                "manufacturer": "ICOMON",
+                "kind": "scale",
+            },
+        )
+
+    def test_failed_home_assistant_sync_keeps_app_device_pending(self):
+        candidate = {
+            "address": "AA:BB:CC:DD:EE:FF",
+            "name": "FG2415LB",
+            "model": "FG2415LB",
+            "kind": "scale",
+            "manufacturer": "ICOMON",
+            "rssi": -40,
+        }
+        with tempfile.TemporaryDirectory() as directory:
+            with patch.object(
+                main, "DB_PATH", str(Path(directory) / "health_easy.sqlite3")
+            ):
+                main.initialize_database()
+                with (
+                    patch.dict(os.environ, {"HA_INGRESS_ONLY": "true"}),
+                    patch.object(
+                        main.ble_manager, "candidate_snapshot", return_value=candidate
+                    ),
+                    patch.object(
+                        main,
+                        "send_device_to_home_assistant",
+                        side_effect=main.HomeAssistantSyncError("integration not configured"),
+                    ),
+                    patch.object(main.ble_manager, "register_device") as register,
+                ):
+                    response = self.client.post(
+                        "/api/discovery/confirm",
+                        json={"address": "AA:BB:CC:DD:EE:FF"},
+                        headers={"X-Remote-User-Groups": "system-admin"},
+                        environ_overrides={"REMOTE_ADDR": "172.30.32.2"},
+                    )
+
+                saved = main.get_registered_device("AA:BB:CC:DD:EE:FF")
+
+        self.assertEqual(response.status_code, 201)
+        self.assertIsNotNone(saved)
+        self.assertFalse(saved["home_assistant_registered"])
+        self.assertFalse(response.json["home_assistant_registered"])
+        register.assert_called_once()
+
+    def test_ruler_confirm_rejects_empty_batch(self):
+        with patch.object(main.ble_manager, "pending_ruler_snapshot", return_value=[]):
+            response = self.client.post("/api/ruler/confirm")
+
+        self.assertEqual(response.status_code, 409)
+
+    def test_ingress_rejects_non_supervisor_requests(self):
+        with patch.dict(os.environ, {"HA_INGRESS_ONLY": "true"}):
+            response = self.client.get("/")
+
+        self.assertEqual(response.status_code, 403)
+
+    def test_ingress_accepts_supervisor_requests(self):
+        with patch.dict(os.environ, {"HA_INGRESS_ONLY": "true"}):
+            response = self.client.get(
+                "/", environ_overrides={"REMOTE_ADDR": "172.30.32.2"}
+            )
+
+        self.assertEqual(response.status_code, 200)
+
+    def test_discovery_api_routes_require_admin(self):
+        paths = (
+            "/api/discovery/start",
+            "/api/discovery/stop",
+            "/api/discovery/dismiss",
+            "/api/discovery/confirm",
+        )
+        with patch.dict(os.environ, {"HA_INGRESS_ONLY": "true"}):
+            for path in paths:
+                with self.subTest(path=path):
+                    response = self.client.post(
+                        path,
+                        json={"address": "AA:BB:CC:DD:EE:FF"},
+                        environ_overrides={"REMOTE_ADDR": "172.30.32.2"},
+                    )
+
+                    self.assertEqual(response.status_code, 403)
+
+    def test_admin_can_start_device_discovery(self):
+        discovery = {"active": True, "remaining_seconds": 180, "candidates": []}
+        with (
+            patch.dict(os.environ, {"HA_INGRESS_ONLY": "true"}),
+            patch.object(main.ble_manager, "start_discovery") as start,
+            patch.object(
+                main.ble_manager, "discovery_snapshot", return_value=discovery
+            ),
+        ):
+            response = self.client.post(
+                "/api/discovery/start",
+                headers={"X-Remote-User-Groups": "system-admin"},
+                environ_overrides={"REMOTE_ADDR": "172.30.32.2"},
+            )
+
+        self.assertEqual(response.status_code, 202)
+        self.assertEqual(response.json, discovery)
+        start.assert_called_once_with()
+
+    def test_non_admin_status_does_not_expose_discovery_candidates(self):
+        discovery = {
+            "active": True,
+            "remaining_seconds": 100,
+            "candidates": [{"address": "AA:BB:CC:DD:EE:FF"}],
+        }
+        with (
+            patch.dict(os.environ, {"HA_INGRESS_ONLY": "true"}),
+            patch.object(main.ble_manager, "discovery_snapshot", return_value=discovery),
+        ):
+            response = self.client.get(
+                "/api/status",
+                headers={"X-Remote-User-Groups": "system-users"},
+                environ_overrides={"REMOTE_ADDR": "172.30.32.2"},
+            )
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(
+            response.json["discovery"],
+            {"active": False, "remaining_seconds": 0, "candidates": []},
+        )
+
+
+if __name__ == "__main__":
+    unittest.main()

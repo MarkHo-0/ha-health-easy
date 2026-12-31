@@ -1,0 +1,23 @@
+<section
+  class="person-binding"
+  id="person-binding"
+  data-source="{{ person_source }}"
+  data-external-id="{{ person_id }}"
+  data-people-url="{{ url_for('person.api_persons') }}"
+  data-binding-url="{{ url_for('person.api_bind_person', source=person_source, external_id=person_id) }}"
+>
+  <label for="person-select" data-i18n="person.selectPrompt">
+    Choose the Home Assistant Person linked to this identifier:
+  </label>
+  <p class="reading-meta">
+    <span data-i18n="person.identifier">Identifier:</span>
+    {{ person_id }}
+  </p>
+  <select id="person-select">
+    <option value="" data-i18n="person.loading">Loading people…</option>
+  </select>
+  <button class="action-button" id="person-save" type="button" disabled data-i18n="person.link">
+    Link person
+  </button>
+  <p class="reading-meta" id="person-status"></p>
+</section>

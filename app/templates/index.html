@@ -1,0 +1,43 @@
+<!doctype html>
+<html lang="{{ app_language }}">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Health Easy</title>
+    <link rel="stylesheet" href="static/app.css">
+    {% for device in device_views %}
+      <link rel="stylesheet" href="{{ url_for(device.static_endpoint, filename='device.css') }}">
+    {% endfor %}
+  </head>
+  <body>
+    <main class="panel">
+      <div class="eyebrow">HOME ASSISTANT · BLUETOOTH</div>
+      <h1>Health Easy</h1>
+      <p class="intro" data-i18n="home.intro">iComon / Welland BLE measurements</p>
+      <p class="database-state" id="database-state" data-i18n="home.databaseConnecting">Connecting to database…</p>
+      {% if ha_is_admin %}
+        <section class="discovery-card" aria-live="polite">
+          <div class="device-heading">
+            <div>
+              <h2 data-i18n="home.addDevice">Add device</h2>
+              <p class="section-description" data-i18n="home.discoveryHelp">Discover for 3 minutes. Unknown devices appear only during discovery.</p>
+            </div>
+            <button class="action-button" id="discovery-toggle" type="button" data-i18n="home.startDiscovery">Start discovery</button>
+          </div>
+          <p class="reading-meta" id="discovery-state" data-i18n="home.discoveryStopped">Discovery is inactive</p>
+          <div class="candidate-list" id="discovery-candidates"></div>
+        </section>
+      {% endif %}
+      <section
+        class="devices"
+        id="registered-devices"
+        data-is-admin="{{ 'true' if ha_is_admin else 'false' }}"
+        aria-live="polite"
+      ></section>
+      <p class="note" data-i18n="home.note">Select an added device to measure. The scale shows live weight first, then waits for body composition and electrode values. The ruler can collect multiple readings before confirmation. Set up the Health Easy integration once in Home Assistant; added devices will then be registered automatically.</p>
+    </main>
+    <script src="static/i18n/{{ app_language }}.js"></script>
+    <script src="static/i18n.js"></script>
+    <script src="static/app.js"></script>
+  </body>
+</html>

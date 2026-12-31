@@ -1,0 +1,15 @@
+{
+  "config": {
+    "abort": {
+      "already_configured": "Health Easy 整合已設定。",
+      "invalid_discovery": "App 傳送的整合資訊無效。"
+    },
+    "step": {
+      "hassio_confirm": {
+        "title": "設定 {name}？",
+        "description": "只需設定一次 Health Easy 整合。之後在 App 確認的設備會自動加入 Home Assistant。",
+        "data": {}
+      }
+    }
+  }
+}

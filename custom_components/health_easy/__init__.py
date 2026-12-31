@@ -1,0 +1,159 @@
+from __future__ import annotations
+
+import json
+import re
+
+from aiohttp.web import Request, Response
+from homeassistant.components import webhook
+from homeassistant.config_entries import ConfigEntry
+from homeassistant.core import HomeAssistant
+from homeassistant.helpers import device_registry as dr
+from homeassistant.helpers.dispatcher import async_dispatcher_send
+
+from .const import (
+    CONF_WEBHOOK_ID,
+    DOMAIN,
+    PLATFORMS,
+    SIGNAL_DEVICE_ADDED,
+    SIGNAL_DEVICE_ONLINE,
+)
+
+
+MAC_PATTERN = re.compile(r"^(?:[0-9A-Fa-f]{2}:){5}[0-9A-Fa-f]{2}$")
+SUPPORTED_MODELS = {"FG2415LB": "scale", "ER307UWB": "ruler"}
+
+
+async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
+    hass.data.setdefault(DOMAIN, {})[entry.entry_id] = {"online": {}}
+
+    async def handle_device(
+        _hass: HomeAssistant, _webhook_id: str, request: Request
+    ) -> Response:
+        return await async_handle_device(hass, entry.entry_id, request)
+
+    webhook.async_register(
+        hass,
+        DOMAIN,
+        "Health Easy",
+        entry.data[CONF_WEBHOOK_ID],
+        handle_device,
+        local_only=True,
+        allowed_methods={"POST"},
+    )
+    await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
+    return True
+
+
+async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
+    unloaded = await hass.config_entries.async_unload_platforms(entry, PLATFORMS)
+    if not unloaded:
+        return False
+    webhook.async_unregister(hass, entry.data[CONF_WEBHOOK_ID])
+    hass.data[DOMAIN].pop(entry.entry_id, None)
+    return True
+
+
+async def async_handle_device(
+    hass: HomeAssistant, entry_id: str, request: Request
+) -> Response:
+    try:
+        payload = await request.json()
+    except ValueError:
+        return Response(status=400)
+    if not isinstance(payload, dict):
+        return Response(status=400)
+    if payload.get("action") == "get_language":
+        return Response(
+            text=json.dumps(
+                {"result": "ok", "language": hass.config.language}
+            ),
+            content_type="application/json",
+        )
+    if payload.get("action") == "list_people":
+        people = []
+        for state in hass.states.async_all("person"):
+            name = state.attributes.get("friendly_name")
+            person = {
+                "entity_id": state.entity_id,
+                "name": name if isinstance(name, str) and name else state.entity_id,
+            }
+            picture = state.attributes.get("entity_picture")
+            if isinstance(picture, str) and picture:
+                person["picture"] = picture
+            people.append(person)
+        people.sort(key=lambda person: person["name"].casefold())
+        return Response(
+            text=json.dumps({"result": "ok", "people": people}),
+            content_type="application/json",
+        )
+
+    address = payload.get("mac_address")
+    if payload.get("action") == "set_online":
+        online = payload.get("online")
+        if (
+            not isinstance(address, str)
+            or not MAC_PATTERN.fullmatch(address)
+            or not isinstance(online, bool)
+        ):
+            return Response(status=400)
+        normalized_address = address.upper()
+        device_registry = dr.async_get(hass)
+        registered_device = device_registry.async_get_device(
+            {(DOMAIN, normalized_address)}
+        )
+        if (
+            registered_device is None
+            or entry_id not in registered_device.config_entries
+        ):
+            return Response(status=404)
+        entry_data = hass.data.get(DOMAIN, {}).get(entry_id)
+        if entry_data is None:
+            return Response(status=503)
+        entry_data["online"][normalized_address] = online
+        async_dispatcher_send(
+            hass, SIGNAL_DEVICE_ONLINE, normalized_address, online
+        )
+        return Response(
+            text=json.dumps({"result": "ok"}),
+            content_type="application/json",
+        )
+
+    model = payload.get("model")
+    name = payload.get("name")
+    manufacturer = payload.get("manufacturer")
+    kind = payload.get("kind")
+    if (
+        not isinstance(address, str)
+        or not MAC_PATTERN.fullmatch(address)
+        or not all(
+            isinstance(value, str) and value
+            for value in (model, name, manufacturer)
+        )
+        or SUPPORTED_MODELS.get(model) != kind
+    ):
+        return Response(status=400)
+
+    device_registry = dr.async_get(hass)
+    device_registry.async_get_or_create(
+        config_entry_id=entry_id,
+        identifiers={(DOMAIN, address.upper())},
+        name=name,
+        manufacturer=manufacturer,
+        model=model,
+    )
+    normalized_address = address.upper()
+    hass.data[DOMAIN][entry_id]["online"].setdefault(normalized_address, False)
+    async_dispatcher_send(
+        hass,
+        SIGNAL_DEVICE_ADDED,
+        {
+            "mac_address": normalized_address,
+            "name": name,
+            "manufacturer": manufacturer,
+            "model": model,
+        },
+    )
+    return Response(
+        text=json.dumps({"result": "ok"}),
+        content_type="application/json",
+    )

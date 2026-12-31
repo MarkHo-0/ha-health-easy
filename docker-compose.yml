@@ -1,0 +1,14 @@
+services:
+  app:
+    build:
+      context: ./app
+    environment:
+      DB_PATH: /data/health_easy.sqlite3
+      BLE_ENABLED: "false"
+    ports:
+      - "8099:8099"
+    volumes:
+      - app_data:/data
+
+volumes:
+  app_data:

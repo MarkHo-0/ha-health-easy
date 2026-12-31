@@ -1,0 +1,15 @@
+{
+  "config": {
+    "abort": {
+      "already_configured": "The Health Easy integration is already configured.",
+      "invalid_discovery": "The App sent invalid integration information."
+    },
+    "step": {
+      "hassio_confirm": {
+        "title": "Set up {name}?",
+        "description": "Set up the Health Easy integration once. Devices confirmed in the App will then be added to Home Assistant automatically.",
+        "data": {}
+      }
+    }
+  }
+}

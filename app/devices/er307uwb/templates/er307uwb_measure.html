@@ -1,0 +1,16 @@
+{% extends "device_page.html" %}
+
+{% block device_content %}
+  <section class="device-card measurement-card">
+    <h2 data-i18n="ruler.measure.title">Continuous measurements</h2>
+    <p class="reading" id="ruler-count" data-i18n="ruler.waiting">Waiting for ruler reading</p>
+    <p class="reading-meta" data-i18n="ruler.instructions">Each button press adds a reading to this batch. Confirm to save them together.</p>
+    <ul class="pending-readings" id="ruler-measurements"></ul>
+    <button class="confirm-button" id="ruler-confirm" type="button" disabled data-i18n="scale.confirmResult">Confirm and view result</button>
+  </section>
+{% endblock %}
+
+{% block page_scripts %}
+  <script src="{{ url_for('static', filename='measurement_page.js') }}"></script>
+  <script src="{{ url_for(device_view.static_endpoint, filename='measure.js') }}"></script>
+{% endblock %}

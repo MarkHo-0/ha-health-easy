@@ -1,0 +1,45 @@
+{% extends "device_page.html" %}
+
+{% block device_content %}
+  <section class="device-card measurement-card">
+    <h2 data-i18n="scale.result.title">Measurement result</h2>
+    <p class="reading">{{ "%.2f"|format(result.weight_kg) }} kg</p>
+    <p class="reading-meta">
+      {{ result.received_at }}
+      {% if result.command %} · {{ result.command }}{% endif %}
+      {% if result.user_id is not none %} · userId {{ result.user_id }}{% endif %}
+    </p>
+    {% if result.electrodes_ohm %}
+      <p class="electrode-values">
+        <span data-i18n="scale.electrodesLabel">Electrode values (Ω): </span>{{- result.electrodes_ohm|join(" / ") -}}
+      </p>
+    {% endif %}
+    {% if result.user_id is none %}
+      <p class="person-binding" data-i18n="scale.result.weightOnly">Weight-only result; body composition and scale user ID were not received.</p>
+    {% elif result.user_id == 0 %}
+      <p class="person-binding" data-i18n="scale.result.visitor">Scale user ID 0; no Person binding.</p>
+    {% elif binding %}
+      <div
+        class="person-binding person-profile"
+        id="person-profile"
+        data-person-id="{{ binding.person_entity_id }}"
+        data-people-url="{{ url_for('person.api_persons') }}"
+      >
+        <div class="person-profile-details">
+          <p><span data-i18n="person.linked">Linked person: </span><strong>{{ binding.person_name }}</strong></p>
+          <span>({{ binding.person_entity_id }})</span>
+        </div>
+      </div>
+    {% else %}
+      {% set person_source = "scale" %}
+      {% set person_id = result.user_id %}
+      {% include "person_binding.html" %}
+    {% endif %}
+  </section>
+{% endblock %}
+
+{% block page_scripts %}
+  {% if result.user_id is not none and result.user_id > 0 %}
+    <script src="{{ url_for('static', filename='person_binding.js') }}"></script>
+  {% endif %}
+{% endblock %}

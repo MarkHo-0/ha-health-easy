@@ -1,0 +1,586 @@
+from __future__ import annotations
+
+import asyncio
+import copy
+import logging
+import math
+import os
+import sqlite3
+import threading
+import time
+from datetime import datetime, timezone
+from typing import Any, Callable
+
+from bleak import BleakClient, BleakScanner
+from bleak.exc import BleakError
+
+from devices import DEVICE_MODULES, er307uwb, fg2415lb
+from event import event_bus
+
+
+DISCOVERY_SECONDS = 180
+PASSIVE_ADVERTISEMENT_PATTERNS = [
+    (0, 0xFF, b"\xAC"),
+    (0, 0xFF, b"\xCA"),
+    (2, 0xFF, b"\xAC"),
+    (2, 0xFF, b"\xCA"),
+]
+
+LOGGER = logging.getLogger("health_easy.ble")
+PersistMeasurement = Callable[[dict[str, Any]], int | None]
+
+
+class BLEManager:
+    def __init__(self, persist_measurement: PersistMeasurement):
+        self._persist_measurement = persist_measurement
+        self._state_lock = threading.RLock()
+        self._known_devices: dict[str, dict[str, Any]] = {}
+        self._states: dict[str, dict[str, Any]] = {}
+        self._connecting: set[str] = set()
+        self._retry_after: dict[str, float] = {}
+        self._weight_state: dict[str, dict[str, Any]] = {}
+        self._weight_lock = threading.RLock()
+        self._buffers: dict[tuple[str, str], bytearray] = {}
+        self._queue: asyncio.Queue[tuple[str, str, dict[str, Any]]] | None = None
+        self._thread: threading.Thread | None = None
+        self._discovery_lock = threading.Lock()
+        self._discovery_deadline: float | None = None
+        self._candidates: dict[str, dict[str, Any]] = {}
+        self._pending_ruler_lock = threading.Lock()
+        self._pending_ruler_readings: list[dict[str, Any]] = []
+        self._next_ruler_reading_id = 1
+        self._ruler_locked: dict[str, bool] = {}
+        self._ruler_unlocked_since: dict[str, float | None] = {}
+
+    def load_registered_devices(self, devices: list[dict[str, Any]]) -> None:
+        with self._state_lock:
+            for device in devices:
+                address = device["mac_address"].upper()
+                module = DEVICE_MODULES.get(device["model"])
+                if module is None:
+                    LOGGER.warning(
+                        "Ignoring registered device %s with unsupported model %s.",
+                        address,
+                        device["model"],
+                    )
+                    continue
+                known = {
+                    **module.DEVICE,
+                    **device,
+                    "mac_address": address,
+                }
+                self._known_devices[address] = known
+                self._states[address] = self._new_state(known)
+
+    @staticmethod
+    def _new_state(device: dict[str, Any]) -> dict[str, Any]:
+        return {
+            "address": device["mac_address"],
+            "name": device["name"],
+            "model": device["model"],
+            "kind": device["kind"],
+            "home_assistant_registered": bool(
+                device.get("home_assistant_registered", False)
+            ),
+            "status": "scanning",
+            "last_seen": None,
+            "error": None,
+        }
+
+    def register_device(self, device: dict[str, Any]) -> None:
+        address = device["mac_address"].upper()
+        module = DEVICE_MODULES[device["model"]]
+        known = {
+            **module.DEVICE,
+            **device,
+            "mac_address": address,
+        }
+        with self._state_lock:
+            self._known_devices[address] = known
+            self._states[address] = self._new_state(known)
+        self.stop_discovery(clear_candidates=True)
+
+    def remove_registered_device(self, address: str) -> None:
+        normalized = address.upper()
+        with self._state_lock:
+            self._known_devices.pop(normalized, None)
+            self._states.pop(normalized, None)
+
+    def mark_device_registered_in_home_assistant(self, address: str) -> None:
+        normalized = address.upper()
+        with self._state_lock:
+            known = self._known_devices.get(normalized)
+            state = self._states.get(normalized)
+            if known is not None:
+                known["home_assistant_registered"] = True
+            if state is not None:
+                state["home_assistant_registered"] = True
+
+    def start(self) -> None:
+        if os.environ.get("BLE_ENABLED", "true").lower() not in ("1", "true", "yes"):
+            self._set_all_status("disabled")
+            self._emit_disconnected_for_known_devices()
+            LOGGER.info("Bluetooth scanning is disabled by configuration.")
+            return
+        if self._thread is not None:
+            return
+        self._set_all_status("scanning")
+        self._emit_disconnected_for_known_devices()
+        self._thread = threading.Thread(
+            target=self._thread_main, name="ble-manager", daemon=True
+        )
+        self._thread.start()
+
+    def _emit_disconnected_for_known_devices(self) -> None:
+        with self._state_lock:
+            addresses = tuple(self._known_devices)
+        for address in addresses:
+            event_bus.emit("disconnected", mac_address=address)
+
+    def start_discovery(self) -> None:
+        with self._discovery_lock:
+            self._candidates.clear()
+            self._discovery_deadline = time.monotonic() + DISCOVERY_SECONDS
+        LOGGER.info("Started a %s-second BLE device discovery.", DISCOVERY_SECONDS)
+
+    def stop_discovery(self, clear_candidates: bool = True) -> None:
+        with self._discovery_lock:
+            self._discovery_deadline = None
+            if clear_candidates:
+                self._candidates.clear()
+
+    def discovery_snapshot(self) -> dict[str, Any]:
+        with self._discovery_lock:
+            seconds_left = (
+                max(0.0, self._discovery_deadline - time.monotonic())
+                if self._discovery_deadline is not None
+                else 0.0
+            )
+            return {
+                "active": seconds_left > 0,
+                "remaining_seconds": math.ceil(seconds_left),
+                "candidates": [dict(candidate) for candidate in self._candidates.values()],
+            }
+
+    def candidate_snapshot(self, address: str) -> dict[str, Any] | None:
+        with self._discovery_lock:
+            candidate = self._candidates.get(address.upper())
+            return dict(candidate) if candidate is not None else None
+
+    def dismiss_candidate(self, address: str) -> bool:
+        with self._discovery_lock:
+            return self._candidates.pop(address.upper(), None) is not None
+
+    def status_snapshot(self) -> list[dict[str, Any]]:
+        with self._state_lock:
+            return [dict(state) for state in self._states.values()]
+
+    def pending_ruler_snapshot(
+        self, address: str | None = None
+    ) -> list[dict[str, Any]]:
+        with self._pending_ruler_lock:
+            return [
+                dict(reading)
+                for reading in self._pending_ruler_readings
+                if address is None or reading["mac_address"] == address.upper()
+            ]
+
+    def start_scale_measurement(self, address: str) -> None:
+        normalized = address.upper()
+        with self._weight_lock:
+            self._weight_state[normalized] = {
+                "signature": None,
+                "live_weight_kg": None,
+                "weight_stable": False,
+                "stable_kg": None,
+                "stage": "waiting_for_weight",
+                "body_composition": None,
+                "result_id": None,
+                "weight_only": False,
+            }
+
+    def persist_scale_weight_only(self, address: str) -> int | None:
+        normalized = address.upper()
+        with self._weight_lock:
+            state = self._weight_state.get(normalized)
+            if state is None or state["stable_kg"] is None:
+                return None
+            if state["result_id"] is not None:
+                return state["result_id"]
+            body_composition = state["body_composition"]
+            if (
+                body_composition is not None
+                and body_composition["persistence_error"] is None
+            ):
+                return None
+
+            measurement = {
+                "mac_address": normalized,
+                "user_id": None,
+                "weight_kg": state["stable_kg"],
+                "bfa_type": None,
+                "command": None,
+                "device_timestamp": None,
+                "raw_electrodes": [],
+                "electrodes_ohm": [],
+                "received_at": datetime.now(timezone.utc).isoformat(),
+            }
+            result_id = self._persist_measurement(measurement)
+            if result_id is None:
+                return None
+            state["stage"] = "complete"
+            state["body_composition"] = None
+            state["result_id"] = result_id
+            state["weight_only"] = True
+            return result_id
+
+    def scale_measurement_snapshot(self, address: str) -> dict[str, Any] | None:
+        with self._weight_lock:
+            state = self._weight_state.get(address.upper())
+            return None if state is None else copy.deepcopy(state)
+
+    def remove_ruler_readings(self, reading_ids: list[int]) -> None:
+        confirmed_ids = set(reading_ids)
+        with self._pending_ruler_lock:
+            self._pending_ruler_readings = [
+                reading
+                for reading in self._pending_ruler_readings
+                if reading["id"] not in confirmed_ids
+            ]
+
+    def _set_status(
+        self, address: str, status: str, error: str | None = None
+    ) -> None:
+        with self._state_lock:
+            state = self._states.get(address)
+            if state is not None:
+                state["status"] = status
+                state["error"] = error
+
+    def _set_all_status(self, status: str, error: str | None = None) -> None:
+        with self._state_lock:
+            for state in self._states.values():
+                state["status"] = status
+                state["error"] = error
+
+    def _thread_main(self) -> None:
+        try:
+            asyncio.run(self._run())
+        except (BleakError, OSError, ImportError) as error:
+            LOGGER.exception("Bluetooth scanner stopped unexpectedly.")
+            self._set_all_status("unavailable", str(error))
+            self._emit_disconnected_for_known_devices()
+
+    async def _run(self) -> None:
+        self._queue = asyncio.Queue(maxsize=256)
+        persist_task = asyncio.create_task(self._persist_loop())
+        scanner = BleakScanner(
+            detection_callback=self._on_advertisement,
+            scanning_mode="passive",
+            bluez={"or_patterns": PASSIVE_ADVERTISEMENT_PATTERNS},
+        )
+        try:
+            await scanner.start()
+            LOGGER.info("Bluetooth scanning started.")
+            await asyncio.Event().wait()
+        finally:
+            await scanner.stop()
+            persist_task.cancel()
+
+    def _on_advertisement(self, device: Any, advertisement: Any) -> None:
+        module = next(
+            (
+                item
+                for item in DEVICE_MODULES.values()
+                if item.matches_advertisement(
+                    advertisement.manufacturer_data,
+                    advertisement.local_name or device.name,
+                )
+            ),
+            None,
+        )
+        if module is None:
+            return
+
+        address = device.address.upper()
+        with self._state_lock:
+            known = self._known_devices.get(address)
+            if known is not None and known["model"] != module.DEVICE["model"]:
+                return
+
+        if known is None:
+            with self._discovery_lock:
+                if (
+                    self._discovery_deadline is None
+                    or time.monotonic() >= self._discovery_deadline
+                ):
+                    return
+                name = advertisement.local_name or device.name or module.DEVICE["name"]
+                self._candidates[address] = {
+                    "address": address,
+                    "name": name,
+                    "model": module.DEVICE["model"],
+                    "kind": module.DEVICE["kind"],
+                    "manufacturer": module.DEVICE["manufacturer"],
+                    "rssi": getattr(advertisement, "rssi", None),
+                }
+            return
+
+        with self._state_lock:
+            state = self._states[address]
+            state["last_seen"] = datetime.now(timezone.utc).isoformat()
+            state["address"] = address
+        if address in self._connecting:
+            return
+        if time.monotonic() < self._retry_after.get(address, 0):
+            return
+        self._connecting.add(address)
+        self._set_status(address, "connecting")
+        target = {**module.DEVICE, **known, "address": address}
+        asyncio.create_task(self._connect(device, target))
+
+    async def _connect(self, device: Any, target: dict[str, Any]) -> None:
+        address = target["mac_address"]
+        connected = False
+        try:
+            async with BleakClient(device) as client:
+                connected = True
+                self._set_status(address, "connected")
+                event_bus.emit("connected", mac_address=address)
+                await self._subscribe(
+                    client, address, target["kind"], target["notify_characteristics"]
+                )
+                LOGGER.info("Connected to %s (%s).", target["name"], address)
+                while client.is_connected:
+                    await asyncio.sleep(1)
+        except (BleakError, OSError, asyncio.TimeoutError) as error:
+            LOGGER.warning("BLE connection to %s failed: %s", target["name"], error)
+            self._set_status(address, "disconnected", str(error))
+        finally:
+            self._connecting.discard(address)
+            self._retry_after[address] = time.monotonic() + 3
+            if connected:
+                event_bus.emit("disconnected", mac_address=address)
+                if self.status_snapshot_for(address) != "disconnected":
+                    self._set_status(address, "disconnected")
+            with self._weight_lock:
+                self._weight_state.pop(address, None)
+            for key in [key for key in self._buffers if key[0] == address]:
+                self._buffers.pop(key, None)
+
+    async def _subscribe(
+        self,
+        client: BleakClient,
+        address: str,
+        kind: str,
+        characteristics: tuple[str, ...],
+    ) -> None:
+        for characteristic in characteristics:
+            gatt_characteristic = client.services.get_characteristic(characteristic)
+            if gatt_characteristic is None:
+                error = f"Required notification characteristic {characteristic} not found."
+                self._set_status(address, "unsupported_gatt", error)
+                raise BleakError(error)
+            await client.start_notify(
+                gatt_characteristic,
+                lambda _sender, data, char=characteristic: self._on_notification(
+                    address, kind, char, bytes(data)
+                ),
+            )
+            LOGGER.info("Enabled notification %s for %s.", characteristic, address)
+
+    def status_snapshot_for(self, address: str) -> str:
+        with self._state_lock:
+            state = self._states.get(address)
+            return state["status"] if state is not None else "removed"
+
+    def _on_notification(
+        self, address: str, kind: str, characteristic: str, data: bytes
+    ) -> None:
+        if kind == "ruler":
+            reading = er307uwb.decode_notification(data)
+            if reading is None:
+                LOGGER.warning("Ignored malformed ruler notification (%s bytes).", len(data))
+                return
+            if not reading["checksum_ok"]:
+                LOGGER.warning("Ignored ruler notification with an invalid checksum.")
+                return
+            self._collect_ruler_measurement(address, reading)
+            return
+
+        key = (address, characteristic)
+        buffer = self._buffers.setdefault(key, bytearray())
+        buffer.extend(data)
+        frames, leftover = fg2415lb.split_frames(bytes(buffer))
+        buffer[:] = leftover
+        with self._weight_lock:
+            state = self._weight_state.setdefault(
+                address,
+                {
+                    "signature": None,
+                    "live_weight_kg": None,
+                    "weight_stable": False,
+                    "stable_kg": None,
+                    "stage": "waiting_for_weight",
+                    "body_composition": None,
+                    "result_id": None,
+                    "weight_only": False,
+                },
+            )
+        for reading in frames:
+            if reading["type"] == "live_weight":
+                with self._weight_lock:
+                    if state["stage"] == "complete":
+                        continue
+                    signature = (reading["stable_flag"], reading["weight_grams"])
+                    if signature == state["signature"]:
+                        continue
+                    state["signature"] = signature
+                    state["live_weight_kg"] = reading["weight_kg"]
+                    state["weight_stable"] = reading["stable"]
+                    if reading["stable"]:
+                        state["stable_kg"] = reading["weight_kg"]
+                        state["stage"] = "body_composition"
+                    else:
+                        state["stable_kg"] = None
+                        state["stage"] = "weight"
+                continue
+
+            if reading["type"] != "body_composition":
+                continue
+            if reading["impedance_count"] != 10:
+                LOGGER.error(
+                    "Ignored completed scale measurement with %s impedance values.",
+                    reading["impedance_count"],
+                )
+                continue
+
+            with self._weight_lock:
+                if state["stage"] == "complete":
+                    continue
+                stable_weight = state["stable_kg"]
+                if stable_weight is None:
+                    LOGGER.error(
+                        "Could not save completed scale measurement: no stable A2 weight was received."
+                    )
+                    continue
+                measurement = {
+                    "mac_address": address,
+                    "user_id": reading["user_id"],
+                    "weight_kg": stable_weight,
+                    "bfa_type": reading["bfa_type"],
+                    "command": reading["command"],
+                    "device_timestamp": reading["timestamp"],
+                    "raw_electrodes": reading["raw_impedances"],
+                    "electrodes_ohm": reading["impedances_ohm"],
+                    "received_at": datetime.now(timezone.utc).isoformat(),
+                }
+                state["stage"] = "complete"
+                state["body_composition"] = {
+                    **measurement,
+                    "result_id": None,
+                    "persistence_error": None,
+                }
+                state["result_id"] = None
+                state["weight_only"] = False
+            if not self._enqueue(address, "scale_measurement", measurement):
+                self.mark_scale_measurement_persist_failed(
+                    address, measurement, "Measurement queue is unavailable."
+                )
+
+    def mark_scale_measurement_persisted(
+        self, address: str, measurement: dict[str, Any], result_id: int | None
+    ) -> None:
+        if result_id is None:
+            return
+        with self._weight_lock:
+            state = self._weight_state.get(address.upper())
+            if state is None:
+                return
+            completed = state.get("body_composition")
+            if (
+                completed is not None
+                and completed["user_id"] == measurement["user_id"]
+                and completed["device_timestamp"] == measurement["device_timestamp"]
+                and completed["command"] == measurement["command"]
+            ):
+                completed["result_id"] = result_id
+                completed["persistence_error"] = None
+                state["result_id"] = result_id
+                state["weight_only"] = False
+
+    def mark_scale_measurement_persist_failed(
+        self, address: str, measurement: dict[str, Any], error: str
+    ) -> None:
+        with self._weight_lock:
+            state = self._weight_state.get(address.upper())
+            if state is None:
+                return
+            completed = state.get("body_composition")
+            if (
+                completed is not None
+                and completed["user_id"] == measurement["user_id"]
+                and completed["device_timestamp"] == measurement["device_timestamp"]
+                and completed["command"] == measurement["command"]
+            ):
+                completed["persistence_error"] = error
+
+    def _collect_ruler_measurement(
+        self, address: str, reading: dict[str, Any]
+    ) -> None:
+        now = time.monotonic()
+        if not reading["button_pressed"]:
+            if self._ruler_unlocked_since.get(address) is None:
+                self._ruler_unlocked_since[address] = now
+            elif now - self._ruler_unlocked_since[address] >= 1:
+                self._ruler_locked[address] = False
+            return
+
+        self._ruler_unlocked_since[address] = None
+        if self._ruler_locked.get(address, False):
+            return
+
+        with self._pending_ruler_lock:
+            self._pending_ruler_readings.append(
+                {
+                    "id": self._next_ruler_reading_id,
+                    "mac_address": address,
+                    "length_cm": reading["length_cm"],
+                    "length_mm": reading["length_mm"],
+                    "measured_at": datetime.now(timezone.utc).isoformat(),
+                }
+            )
+            self._next_ruler_reading_id += 1
+        self._ruler_locked[address] = True
+
+    def _enqueue(
+        self, address: str, reading_type: str, reading: dict[str, Any]
+    ) -> bool:
+        if self._queue is None:
+            LOGGER.error("Received BLE data before the persistence queue was ready.")
+            return False
+        try:
+            self._queue.put_nowait((address, reading_type, reading))
+        except asyncio.QueueFull:
+            LOGGER.error("BLE reading queue is full; a reading from %s was dropped.", address)
+            return False
+        return True
+
+    async def _persist_loop(self) -> None:
+        assert self._queue is not None
+        while True:
+            address, reading_type, reading = await self._queue.get()
+            try:
+                result_id = await asyncio.to_thread(self._persist_measurement, reading)
+                if reading_type == "scale_measurement":
+                    self.mark_scale_measurement_persisted(
+                        address, reading, result_id
+                    )
+            except (sqlite3.Error, OSError) as error:
+                LOGGER.exception("Could not persist %s from %s.", reading_type, address)
+                if reading_type == "scale_measurement":
+                    self.mark_scale_measurement_persist_failed(
+                        address, reading, str(error)
+                    )
+            finally:
+                self._queue.task_done()
