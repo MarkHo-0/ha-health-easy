@@ -3,29 +3,29 @@ import unittest
 from unittest.mock import AsyncMock, Mock, patch
 
 from ble_service import BLEManager
+from devices import fg2415lb
 
 
 class BLEServiceTests(unittest.TestCase):
     def setUp(self):
         self.manager = BLEManager(lambda _measurement: None)
 
-    def test_completed_scale_record_uses_stable_a2_weight_and_user_id(self):
+    def test_completed_scale_record_prefers_a7_weight_and_user_id(self):
         self.manager._queue = asyncio.Queue()
         characteristic = "0000ffb2-0000-1000-8000-00805f9b34fb"
         address = "AA:BB:CC:DD:EE:FF"
-        stable_weight = bytes.fromhex("00 00 07 00 A2 00 00 01 04 28 00 0F")
+        stable_weight = fg2415lb.build_packet(
+            bytes.fromhex("A2 00 00 01 04 28 00")
+        )
+        packed_weight = (37 << 24) | 65750
         payload = (
-            bytes.fromhex("65 53 F1 00 25 00 00 00 00 0A")
+            (1_700_000_000).to_bytes(4, "big")
+            + packed_weight.to_bytes(4, "big")
+            + bytes.fromhex("00 0A")
             + b"".join(value.to_bytes(2, "big") for value in range(1000, 1010))
             + (306856).to_bytes(4, "big")
-            + b"\x01"
         )
-        completed = (
-            b"\x09\x00"
-            + len(payload).to_bytes(2, "little")
-            + b"\xA7"
-            + payload
-        )
+        completed = fg2415lb.build_packet(b"\xA7" + payload, packet_id=9)
 
         self.manager._on_notification(address, "scale", characteristic, stable_weight)
         self.assertEqual(
@@ -39,7 +39,7 @@ class BLEServiceTests(unittest.TestCase):
         self.assertEqual(reading_type, "scale_measurement")
         self.assertEqual(saved["mac_address"], address)
         self.assertEqual(saved["user_id"], 306856)
-        self.assertEqual(saved["weight_kg"], 66.6)
+        self.assertEqual(saved["weight_kg"], 65.75)
         self.assertNotIn("weight_stable", saved)
         self.assertEqual(len(saved["raw_electrodes"]), 10)
         snapshot = self.manager.scale_measurement_snapshot(address)
@@ -56,19 +56,18 @@ class BLEServiceTests(unittest.TestCase):
         manager._queue = asyncio.Queue()
         address = "AA:BB:CC:DD:EE:FF"
         characteristic = "0000ffb2-0000-1000-8000-00805f9b34fb"
-        stable_weight = bytes.fromhex("00 00 07 00 A2 00 00 01 04 28 00 0F")
+        stable_weight = fg2415lb.build_packet(
+            bytes.fromhex("A2 00 00 01 04 28 00")
+        )
+        packed_weight = (37 << 24) | 66600
         payload = (
-            bytes.fromhex("65 53 F1 00 25 00 00 00 00 0A")
+            (1_700_000_000).to_bytes(4, "big")
+            + packed_weight.to_bytes(4, "big")
+            + bytes.fromhex("00 0A")
             + b"".join(value.to_bytes(2, "big") for value in range(1000, 1010))
             + (306856).to_bytes(4, "big")
-            + b"\x01"
         )
-        completed = (
-            b"\x09\x00"
-            + len(payload).to_bytes(2, "little")
-            + b"\xA7"
-            + payload
-        )
+        completed = fg2415lb.build_packet(b"\xA7" + payload, packet_id=9)
 
         manager.start_scale_measurement(address)
         manager._on_notification(address, "scale", characteristic, stable_weight)
@@ -90,28 +89,104 @@ class BLEServiceTests(unittest.TestCase):
         self.assertTrue(manager._queue.empty())
         persist.assert_called_once()
 
-    def test_completed_scale_record_without_stable_weight_is_not_queued(self):
+    def test_completed_scale_record_uses_a7_weight_without_stable_a2(self):
         self.manager._queue = asyncio.Queue()
         characteristic = "0000ffb2-0000-1000-8000-00805f9b34fb"
         address = "AA:BB:CC:DD:EE:FF"
-        unstable_weight = bytes.fromhex("00 00 07 00 A2 01 00 01 04 28 00 0F")
+        unstable_weight = fg2415lb.build_packet(
+            bytes.fromhex("A2 01 00 01 04 28 00")
+        )
+        packed_weight = (37 << 24) | 66600
         payload = (
-            bytes.fromhex("65 53 F1 00 25 00 00 00 00 0A")
+            (1_700_000_000).to_bytes(4, "big")
+            + packed_weight.to_bytes(4, "big")
+            + bytes.fromhex("00 0A")
             + b"".join(value.to_bytes(2, "big") for value in range(1000, 1010))
             + (306856).to_bytes(4, "big")
-            + b"\x01"
         )
-        completed = (
-            b"\x09\x00"
-            + len(payload).to_bytes(2, "little")
-            + b"\xA7"
-            + payload
-        )
+        completed = fg2415lb.build_packet(b"\xA7" + payload, packet_id=9)
 
         self.manager._on_notification(address, "scale", characteristic, unstable_weight)
         self.manager._on_notification(address, "scale", characteristic, completed)
 
+        _mac_address, reading_type, saved = self.manager._queue.get_nowait()
+        self.assertEqual(reading_type, "scale_measurement")
+        self.assertEqual(saved["weight_kg"], 66.6)
+
+    def test_completed_scale_record_without_any_valid_weight_is_not_queued(self):
+        self.manager._queue = asyncio.Queue()
+        characteristic = "0000ffb2-0000-1000-8000-00805f9b34fb"
+        address = "AA:BB:CC:DD:EE:FF"
+        payload = (
+            (1_700_000_000).to_bytes(4, "big")
+            + (37 << 24).to_bytes(4, "big")
+            + bytes.fromhex("00 0A")
+            + b"".join(value.to_bytes(2, "big") for value in range(1000, 1010))
+            + (306856).to_bytes(4, "big")
+        )
+
+        self.manager._on_notification(
+            address,
+            "scale",
+            characteristic,
+            fg2415lb.build_packet(b"\xA7" + payload, packet_id=9),
+        )
+
         self.assertTrue(self.manager._queue.empty())
+
+    def test_a5_history_record_is_not_saved_as_live_measurement(self):
+        self.manager._queue = asyncio.Queue()
+        characteristic = "0000ffb2-0000-1000-8000-00805f9b34fb"
+        address = "AA:BB:CC:DD:EE:FF"
+        packed_weight = (37 << 24) | 66600
+        payload = (
+            (1_700_000_000).to_bytes(4, "big")
+            + packed_weight.to_bytes(4, "big")
+            + bytes.fromhex("00 0A")
+            + b"".join(value.to_bytes(2, "big") for value in range(1000, 1010))
+            + (306856).to_bytes(4, "big")
+        )
+
+        self.manager._on_notification(
+            address,
+            "scale",
+            characteristic,
+            fg2415lb.build_packet(b"\xA5" + payload, packet_id=10),
+        )
+
+        self.assertTrue(self.manager._queue.empty())
+
+    def test_scale_ack_replies_with_package_index_not_transport_packet_id(self):
+        async def exercise() -> bytes:
+            self.manager._queue = asyncio.Queue()
+            packed_weight = (37 << 24) | 66600
+            payload = (
+                (1_700_000_000).to_bytes(4, "big")
+                + packed_weight.to_bytes(4, "big")
+                + bytes.fromhex("00 0A")
+                + b"".join(
+                    value.to_bytes(2, "big") for value in range(1000, 1010)
+                )
+                + (306856).to_bytes(4, "big")
+            )
+            client = Mock()
+            with patch.object(
+                self.manager, "_write_device_packet", new_callable=AsyncMock
+            ) as write_packet:
+                self.manager._on_notification(
+                    "AA:BB:CC:DD:EE:FF",
+                    "scale",
+                    "0000ffb2-0000-1000-8000-00805f9b34fb",
+                    fg2415lb.build_packet(b"\xA7" + payload, packet_id=9),
+                    client,
+                )
+                await asyncio.sleep(0)
+                return write_packet.call_args.args[3]
+
+        ack_packet = asyncio.run(exercise())
+
+        self.assertEqual(ack_packet[0], 0)
+        self.assertEqual(ack_packet[4:7], b"\xB0\x00\x00")
 
     def test_locked_ruler_measurement_is_buffered_once(self):
         locked = {
@@ -134,6 +209,18 @@ class BLEServiceTests(unittest.TestCase):
         self.assertEqual(pending[0]["length_cm"], 150.0)
         self.assertEqual(pending[0]["mac_address"], "AA:BB:CC:DD:EE:FF")
 
+    def test_generic_notification_path_supports_ruler(self):
+        self.manager._on_notification(
+            "AA:BB:CC:DD:EE:FF",
+            "ER307UWB",
+            "0000feb2-0000-1000-8000-00805f9b34fb",
+            bytes.fromhex("AC 53 A1 3A 98 09 00 3C"),
+        )
+
+        pending = self.manager.pending_ruler_snapshot()
+        self.assertEqual(len(pending), 1)
+        self.assertEqual(pending[0]["length_cm"], 150.0)
+
     def test_ruler_initialization_writes_after_subscribe_delay(self):
         address = "AA:BB:CC:DD:EE:FF"
         characteristic = object()
@@ -149,13 +236,14 @@ class BLEServiceTests(unittest.TestCase):
         client.write_gatt_char = AsyncMock()
         target = {
             "kind": "ruler",
+            "model": "ER307UWB",
             "write_characteristic": "0000feb1-0000-1000-8000-00805f9b34fb",
         }
 
         with (
             patch("ble_service.asyncio.sleep", new=AsyncMock()) as sleep,
             patch(
-                "ble_service.er307uwb.build_initialization_packet",
+                "devices.er307uwb.build_initialization_packet",
                 return_value=b"initialization",
             ) as build_packet,
         ):
@@ -188,8 +276,8 @@ class BLEServiceTests(unittest.TestCase):
             rssi = -40
 
         with (
-            patch("ble_service.fg2415lb.matches_advertisement", return_value=True),
-            patch("ble_service.er307uwb.matches_advertisement", return_value=False),
+            patch("devices.fg2415lb.matches_advertisement", return_value=True),
+            patch("devices.er307uwb.matches_advertisement", return_value=False),
         ):
             self.manager._on_advertisement(FakeDevice(), FakeAdvertisement())
 
@@ -209,8 +297,8 @@ class BLEServiceTests(unittest.TestCase):
         with patch("ble_service.time.monotonic", return_value=100.0):
             self.manager.start_discovery()
             with (
-                patch("ble_service.fg2415lb.matches_advertisement", return_value=True),
-                patch("ble_service.er307uwb.matches_advertisement", return_value=False),
+                patch("devices.fg2415lb.matches_advertisement", return_value=True),
+                patch("devices.er307uwb.matches_advertisement", return_value=False),
             ):
                 self.manager._on_advertisement(FakeDevice(), FakeAdvertisement())
 
@@ -243,8 +331,8 @@ class BLEServiceTests(unittest.TestCase):
             coroutine.close()
 
         with (
-            patch("ble_service.fg2415lb.matches_advertisement", return_value=True),
-            patch("ble_service.er307uwb.matches_advertisement", return_value=False),
+            patch("devices.fg2415lb.matches_advertisement", return_value=True),
+            patch("devices.er307uwb.matches_advertisement", return_value=False),
             patch("ble_service.asyncio.create_task", side_effect=close_coroutine),
         ):
             self.manager._on_advertisement(FakeDevice(), FakeAdvertisement())
@@ -258,6 +346,7 @@ class BLEServiceTests(unittest.TestCase):
             "mac_address": address,
             "name": "FG2415LB",
             "kind": "scale",
+            "model": "FG2415LB",
             "notify_characteristics": ("0000ffb2-0000-1000-8000-00805f9b34fb",),
         }
         self.manager.register_device(

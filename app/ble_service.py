@@ -14,7 +14,7 @@ from typing import Any, Callable
 from bleak import BleakClient, BleakScanner
 from bleak.exc import BleakError
 
-from devices import DEVICE_MODULES, er307uwb, fg2415lb
+from devices import DEVICE_MODULES, DEVICE_MODULES_BY_KIND
 from event import event_bus
 
 
@@ -40,7 +40,7 @@ class BLEManager:
         self._retry_after: dict[str, float] = {}
         self._weight_state: dict[str, dict[str, Any]] = {}
         self._weight_lock = threading.RLock()
-        self._buffers: dict[tuple[str, str], bytearray] = {}
+        self._notification_processors: dict[tuple[str, str], Any] = {}
         self._queue: asyncio.Queue[tuple[str, str, dict[str, Any]]] | None = None
         self._thread: threading.Thread | None = None
         self._discovery_lock = threading.Lock()
@@ -347,9 +347,7 @@ class BLEManager:
                 connected = True
                 self._set_status(address, "connected")
                 event_bus.emit("connected", mac_address=address)
-                await self._subscribe(
-                    client, address, target["kind"], target["notify_characteristics"]
-                )
+                await self._subscribe(client, address, target)
                 await self._initialize_device(client, address, target)
                 LOGGER.info("Connected to %s (%s).", target["name"], address)
                 while client.is_connected:
@@ -366,17 +364,18 @@ class BLEManager:
                     self._set_status(address, "disconnected")
             with self._weight_lock:
                 self._weight_state.pop(address, None)
-            for key in [key for key in self._buffers if key[0] == address]:
-                self._buffers.pop(key, None)
+            for key in [
+                key for key in self._notification_processors if key[0] == address
+            ]:
+                self._notification_processors.pop(key, None)
 
     async def _subscribe(
         self,
         client: BleakClient,
         address: str,
-        kind: str,
-        characteristics: tuple[str, ...],
+        target: dict[str, Any],
     ) -> None:
-        for characteristic in characteristics:
+        for characteristic in target["notify_characteristics"]:
             gatt_characteristic = client.services.get_characteristic(characteristic)
             if gatt_characteristic is None:
                 error = f"Required notification characteristic {characteristic} not found."
@@ -385,7 +384,7 @@ class BLEManager:
             await client.start_notify(
                 gatt_characteristic,
                 lambda _sender, data, char=characteristic: self._on_notification(
-                    address, kind, char, bytes(data)
+                    address, target["model"], char, bytes(data), client
                 ),
             )
             LOGGER.info("Enabled notification %s for %s.", characteristic, address)
@@ -393,8 +392,12 @@ class BLEManager:
     async def _initialize_device(
         self, client: BleakClient, address: str, target: dict[str, Any]
     ) -> None:
+        module = DEVICE_MODULES[target["model"]]
+        build_initialization_packet = getattr(
+            module, "build_initialization_packet", None
+        )
         characteristic_uuid = target.get("write_characteristic")
-        if target["kind"] != "ruler" or characteristic_uuid is None:
+        if build_initialization_packet is None or characteristic_uuid is None:
             return
 
         characteristic = client.services.get_characteristic(characteristic_uuid)
@@ -403,10 +406,14 @@ class BLEManager:
             self._set_status(address, "unsupported_gatt", error)
             raise BleakError(error)
 
-        await asyncio.sleep(0.3)
-        packet = er307uwb.build_initialization_packet()
-        await client.write_gatt_char(characteristic, packet, response=True)
-        LOGGER.info("Initialized ruler settings for %s.", address)
+        await asyncio.sleep(getattr(module, "INITIALIZATION_DELAY_SECONDS", 0.0))
+        packet = build_initialization_packet()
+        await client.write_gatt_char(
+            characteristic,
+            packet,
+            response=getattr(module, "INITIALIZATION_WRITE_RESPONSE", False),
+        )
+        LOGGER.info("Initialized %s for %s.", target["model"], address)
 
     def status_snapshot_for(self, address: str) -> str:
         with self._state_lock:
@@ -414,26 +421,46 @@ class BLEManager:
             return state["status"] if state is not None else "removed"
 
     def _on_notification(
-        self, address: str, kind: str, characteristic: str, data: bytes
+        self,
+        address: str,
+        device_identifier: str,
+        characteristic: str,
+        data: bytes,
+        client: BleakClient | None = None,
     ) -> None:
-        if kind == "ruler":
-            reading = er307uwb.decode_notification(data)
-            if reading is None:
-                LOGGER.warning("Ignored malformed ruler notification (%s bytes).", len(data))
-                return
-            if not reading["checksum_ok"]:
-                LOGGER.warning("Ignored ruler notification with an invalid checksum.")
-                return
-            if not reading["has_measurement"]:
-                return
-            self._collect_ruler_measurement(address, reading)
+        module = DEVICE_MODULES.get(device_identifier)
+        if module is None:
+            module = DEVICE_MODULES_BY_KIND.get(device_identifier)
+        if module is None:
+            LOGGER.error(
+                "Ignored notification from unsupported device identifier %s.",
+                device_identifier,
+            )
             return
 
         key = (address, characteristic)
-        buffer = self._buffers.setdefault(key, bytearray())
-        buffer.extend(data)
-        frames, leftover = fg2415lb.split_frames(bytes(buffer))
-        buffer[:] = leftover
+        if key not in self._notification_processors:
+            self._notification_processors[key] = (
+                module.create_notification_processor()
+            )
+        processor = self._notification_processors[key]
+        frames, write_packets, error = module.process_notification(processor, data)
+        if error is not None:
+            LOGGER.warning(
+                "Ignored malformed notification from %s on %s: %s",
+                address,
+                characteristic,
+                error,
+            )
+            return
+        if client is not None and write_packets:
+            self._schedule_device_writes(
+                client,
+                address,
+                module.DEVICE["write_characteristic"],
+                module.DEVICE.get("notification_write_response", False),
+                write_packets,
+            )
         with self._weight_lock:
             state = self._weight_state.setdefault(
                 address,
@@ -449,6 +476,9 @@ class BLEManager:
                 },
             )
         for reading in frames:
+            if reading["type"] == "measurement":
+                self._collect_ruler_measurement(address, reading)
+                continue
             if reading["type"] == "live_weight":
                 with self._weight_lock:
                     if state["stage"] == "complete":
@@ -480,15 +510,28 @@ class BLEManager:
                 if state["stage"] == "complete":
                     continue
                 stable_weight = state["stable_kg"]
-                if stable_weight is None:
+                completed_weight = reading.get("weight_kg")
+                if completed_weight is None or completed_weight <= 0:
+                    completed_weight = stable_weight
+                if completed_weight is None:
                     LOGGER.error(
-                        "Could not save completed scale measurement: no stable A2 weight was received."
+                        "Could not save completed scale measurement: no weight was available."
                     )
                     continue
+                if (
+                    stable_weight is not None
+                    and abs(stable_weight - completed_weight) >= 0.01
+                ):
+                    LOGGER.warning(
+                        "Scale A7 weight %.3f kg differs from stable A2 weight %.3f kg; "
+                        "using A7 as the completed measurement.",
+                        completed_weight,
+                        stable_weight,
+                    )
                 measurement = {
                     "mac_address": address,
                     "user_id": reading["user_id"],
-                    "weight_kg": stable_weight,
+                    "weight_kg": completed_weight,
                     "bfa_type": reading["bfa_type"],
                     "command": reading["command"],
                     "device_timestamp": reading["timestamp"],
@@ -508,6 +551,47 @@ class BLEManager:
                 self.mark_scale_measurement_persist_failed(
                     address, measurement, "Measurement queue is unavailable."
                 )
+
+    def _schedule_device_writes(
+        self,
+        client: BleakClient,
+        address: str,
+        characteristic_uuid: str,
+        write_response: bool,
+        packets: list[bytes],
+    ) -> None:
+        for packet in packets:
+            asyncio.create_task(
+                self._write_device_packet(
+                    client, address, characteristic_uuid, packet, write_response
+                ),
+                name=f"device-write-{address}",
+            )
+
+    async def _write_device_packet(
+        self,
+        client: BleakClient,
+        address: str,
+        characteristic_uuid: str,
+        packet: bytes,
+        write_response: bool,
+    ) -> None:
+        characteristic = client.services.get_characteristic(characteristic_uuid)
+        if characteristic is None:
+            LOGGER.error(
+                "Could not write protocol packet for %s: %s was not found.",
+                address,
+                characteristic_uuid,
+            )
+            return
+        try:
+            await client.write_gatt_char(
+                characteristic, packet, response=write_response
+            )
+        except (BleakError, OSError) as error:
+            LOGGER.warning(
+                "Could not write protocol packet for %s: %s", address, error
+            )
 
     def mark_scale_measurement_persisted(
         self, address: str, measurement: dict[str, Any], result_id: int | None

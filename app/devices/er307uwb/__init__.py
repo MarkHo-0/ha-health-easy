@@ -20,6 +20,8 @@ blueprint = Blueprint(
 SCHEMA_PATH = Path(__file__).with_name("schema.sql")
 MEASURE_TEMPLATE = "er307uwb_measure.html"
 RESULT_TEMPLATE = "er307uwb_result.html"
+INITIALIZATION_DELAY_SECONDS = 0.3
+INITIALIZATION_WRITE_RESPONSE = True
 
 DEVICE = {
     "id": "ruler",
@@ -141,3 +143,21 @@ def decode_notification(data: bytes) -> Optional[dict[str, Any]]:
         "unit": unit,
         "checksum_ok": checksum_ok,
     }
+
+
+def create_notification_processor() -> None:
+    return None
+
+
+def process_notification(
+    processor: None, data: bytes
+) -> tuple[list[dict[str, Any]], list[bytes], str | None]:
+    del processor
+    reading = decode_notification(data)
+    if reading is None:
+        return [], [], f"Malformed ruler notification ({len(data)} bytes)."
+    if not reading["checksum_ok"]:
+        return [], [], "Ruler notification checksum mismatch."
+    if not reading["has_measurement"]:
+        return [], [], None
+    return [reading], [], None
