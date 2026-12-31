@@ -13,6 +13,8 @@ import main
 class AppTests(unittest.TestCase):
     def setUp(self):
         self.client = main.app.test_client()
+        main._HOME_ASSISTANT_LANGUAGE = None
+        main._HOME_ASSISTANT_PEOPLE = None
         self.home_assistant_language = main.home_assistant_language
         language = patch.object(main, "home_assistant_language", return_value="en")
         language.start()
@@ -229,6 +231,33 @@ class AppTests(unittest.TestCase):
 
         self.assertEqual(language, "zh-Hant")
         webhook.assert_called_once_with({"action": "get_language"})
+
+    def test_home_assistant_language_and_people_are_cached(self):
+        with patch.object(
+            main,
+            "call_home_assistant_webhook",
+            side_effect=[
+                {"result": "ok", "language": "en"},
+                {
+                    "result": "ok",
+                    "people": [
+                        {"entity_id": "person.mark", "name": "Mark"}
+                    ],
+                },
+            ],
+        ) as webhook:
+            first_language = self.home_assistant_language()
+            second_language = self.home_assistant_language()
+            first_people = main.person_webhook_request(
+                {"action": "list_people"}
+            )
+            second_people = main.person_webhook_request(
+                {"action": "list_people"}
+            )
+
+        self.assertEqual(first_language, second_language)
+        self.assertEqual(first_people, second_people)
+        self.assertEqual(webhook.call_count, 2)
 
     def test_scale_measurement_page_shows_two_stage_flow(self):
         device = {
@@ -795,11 +824,7 @@ class AppTests(unittest.TestCase):
         self.assertEqual(first, second)
         self.assertEqual(len(first), 64)
 
-    def test_device_sync_posts_to_local_home_assistant_webhook(self):
-        response = Mock()
-        response.__enter__ = Mock(return_value=response)
-        response.__exit__ = Mock(return_value=False)
-        response.read.return_value = b'{"result":"ok"}'
+    def test_device_sync_sends_websocket_webhook_command(self):
         device = {
             "mac_address": "AA:BB:CC:DD:EE:FF",
             "model": "FG2415LB",
@@ -810,20 +835,17 @@ class AppTests(unittest.TestCase):
 
         with (
             patch.dict(os.environ, {"SUPERVISOR_TOKEN": "test-token"}),
-            patch.object(main, "urlopen", return_value=response) as urlopen,
+            patch.object(
+                main.home_assistant_websocket,
+                "call_webhook",
+                return_value=json.dumps({"result": "ok"}),
+            ) as call_webhook,
         ):
             webhook_id = main.home_assistant_webhook_id()
             main.send_device_to_home_assistant(device)
 
-        webhook_request = urlopen.call_args.args[0]
-        self.assertEqual(
-            webhook_request.full_url,
-            f"http://homeassistant:8123/api/webhook/{webhook_id}",
-        )
-        self.assertEqual(webhook_request.get_method(), "POST")
-        self.assertIsNone(webhook_request.get_header("Authorization"))
-        self.assertEqual(
-            json.loads(webhook_request.data),
+        call_webhook.assert_called_once_with(
+            webhook_id,
             {
                 "mac_address": "AA:BB:CC:DD:EE:FF",
                 "model": "FG2415LB",
@@ -833,17 +855,25 @@ class AppTests(unittest.TestCase):
             },
         )
 
-    def test_confirm_button_posts_event_to_home_assistant_webhook(self):
-        with patch.object(
-            main,
-            "call_home_assistant_webhook",
-            return_value={"result": "ok"},
-        ) as webhook:
+    def test_confirm_button_queues_websocket_webhook_command(self):
+        with (
+            patch.dict(os.environ, {"SUPERVISOR_TOKEN": "test-token"}),
+            patch.object(
+                main.home_assistant_websocket,
+                "enqueue_webhook",
+            ) as enqueue,
+            patch.object(
+                main.time, "monotonic_ns", return_value=123
+            ),
+        ):
+            webhook_id = main.home_assistant_webhook_id()
             main.send_device_button_event(
                 "AA:BB:CC:DD:EE:FF", "long_pressed", 1.2
             )
 
-        webhook.assert_called_once_with(
+        enqueue.assert_called_once_with(
+            "button:AA:BB:CC:DD:EE:FF:123",
+            webhook_id,
             {
                 "action": "set_button_event",
                 "mac_address": "AA:BB:CC:DD:EE:FF",
@@ -852,7 +882,7 @@ class AppTests(unittest.TestCase):
             }
         )
 
-    def test_home_assistant_sync_on_frontend_open_replays_device_data(self):
+    def test_home_assistant_reconnect_replays_device_data(self):
         device = {
             "mac_address": "AA:BB:CC:DD:EE:FF",
             "model": "ER307UWB",
@@ -911,18 +941,42 @@ class AppTests(unittest.TestCase):
             device["mac_address"], "Kitchen ruler"
         )
 
-    def test_frontend_open_sync_endpoint_refreshes_home_assistant_data_once(self):
+    def test_websocket_reconnect_invalidates_cache_and_resyncs(self):
         with (
-            patch.dict(os.environ, {"SUPERVISOR_TOKEN": "test-token"}),
+            patch.object(main, "invalidate_home_assistant_references") as clear,
+            patch.object(
+                main, "sync_pending_home_assistant_devices_once"
+            ) as pending,
             patch.object(
                 main, "sync_home_assistant_device_data_once"
-            ) as sync_data,
+            ) as registered,
         ):
-            response = self.client.post("/api/home-assistant/sync")
+            main.sync_home_assistant_after_connect()
 
-        self.assertEqual(response.status_code, 200)
-        self.assertTrue(response.json["synced"])
-        sync_data.assert_called_once_with()
+        clear.assert_called_once_with()
+        pending.assert_called_once_with()
+        registered.assert_called_once_with()
+
+    def test_home_assistant_device_name_event_updates_app_state(self):
+        with (
+            patch.object(
+                main, "rename_registered_device", return_value=True
+            ) as rename,
+            patch.object(main.ble_manager, "rename_device") as rename_runtime,
+        ):
+            main.handle_home_assistant_device_name(
+                {
+                    "mac_address": "aa:bb:cc:dd:ee:ff",
+                    "name": "Kitchen ruler",
+                }
+            )
+
+        rename.assert_called_once_with(
+            "AA:BB:CC:DD:EE:FF", "Kitchen ruler"
+        )
+        rename_runtime.assert_called_once_with(
+            "AA:BB:CC:DD:EE:FF", "Kitchen ruler"
+        )
 
     def test_pending_registration_sync_does_not_poll_registered_devices(self):
         pending = {
@@ -943,36 +997,7 @@ class AppTests(unittest.TestCase):
 
         sync_device.assert_called_once_with(pending)
 
-    def test_webhook_accepts_wrapped_response(self):
-        response = Mock()
-        response.__enter__ = Mock(return_value=response)
-        response.__exit__ = Mock(return_value=False)
-        response.read.return_value = (
-            b'{"result":"ok","data":{"result":"ok","language":"zh-Hant"}}'
-        )
-
-        with (
-            patch.dict(os.environ, {"SUPERVISOR_TOKEN": "test-token"}),
-            patch.object(main, "urlopen", return_value=response),
-        ):
-            result = main.call_home_assistant_webhook(
-                {"action": "get_language"}
-            )
-
-        self.assertEqual(result["language"], "zh-Hant")
-
     def test_older_integration_reports_update_required(self):
-        response = Mock()
-        response.__enter__ = Mock(return_value=response)
-        response.__exit__ = Mock(return_value=False)
-        response.read.return_value = json.dumps(
-            {
-                "result": "ok",
-                "language": "en",
-                "integration_version": "0.1.7",
-            }
-        ).encode("utf-8")
-
         with (
             patch.object(
                 main,
@@ -984,7 +1009,17 @@ class AppTests(unittest.TestCase):
                 },
             ),
             patch.dict(os.environ, {"SUPERVISOR_TOKEN": "test-token"}),
-            patch.object(main, "urlopen", return_value=response),
+            patch.object(
+                main.home_assistant_websocket,
+                "call_webhook",
+                return_value=json.dumps(
+                    {
+                        "result": "ok",
+                        "language": "en",
+                        "integration_version": "0.1.7",
+                    }
+                ),
+            ),
         ):
             main.call_home_assistant_webhook({"action": "get_language"})
             state = main.home_assistant_integration_snapshot()
@@ -993,11 +1028,6 @@ class AppTests(unittest.TestCase):
         self.assertIn(main.APP_VERSION, state["message"])
 
     def test_integration_without_version_reports_update_required(self):
-        response = Mock()
-        response.__enter__ = Mock(return_value=response)
-        response.__exit__ = Mock(return_value=False)
-        response.read.return_value = b'{"result":"ok","language":"en"}'
-
         with (
             patch.object(
                 main,
@@ -1009,7 +1039,13 @@ class AppTests(unittest.TestCase):
                 },
             ),
             patch.dict(os.environ, {"SUPERVISOR_TOKEN": "test-token"}),
-            patch.object(main, "urlopen", return_value=response),
+            patch.object(
+                main.home_assistant_websocket,
+                "call_webhook",
+                return_value=json.dumps(
+                    {"result": "ok", "language": "en"}
+                ),
+            ),
         ):
             main.call_home_assistant_webhook({"action": "get_language"})
             state = main.home_assistant_integration_snapshot()
@@ -1017,11 +1053,6 @@ class AppTests(unittest.TestCase):
         self.assertEqual(state["state"], "update_required")
 
     def test_empty_integration_response_reports_update_required(self):
-        response = Mock()
-        response.__enter__ = Mock(return_value=response)
-        response.__exit__ = Mock(return_value=False)
-        response.read.return_value = b""
-
         with (
             patch.object(
                 main,
@@ -1033,7 +1064,11 @@ class AppTests(unittest.TestCase):
                 },
             ),
             patch.dict(os.environ, {"SUPERVISOR_TOKEN": "test-token"}),
-            patch.object(main, "urlopen", return_value=response),
+            patch.object(
+                main.home_assistant_websocket,
+                "call_webhook",
+                return_value="",
+            ),
         ):
             with self.assertRaisesRegex(
                 main.HomeAssistantSyncError,
@@ -1045,17 +1080,6 @@ class AppTests(unittest.TestCase):
         self.assertEqual(state["state"], "update_required")
 
     def test_matching_integration_version_reports_ready(self):
-        response = Mock()
-        response.__enter__ = Mock(return_value=response)
-        response.__exit__ = Mock(return_value=False)
-        response.read.return_value = json.dumps(
-            {
-                "result": "ok",
-                "language": "en",
-                "integration_version": main.APP_VERSION,
-            }
-        ).encode("utf-8")
-
         with (
             patch.object(
                 main,
@@ -1067,7 +1091,17 @@ class AppTests(unittest.TestCase):
                 },
             ),
             patch.dict(os.environ, {"SUPERVISOR_TOKEN": "test-token"}),
-            patch.object(main, "urlopen", return_value=response),
+            patch.object(
+                main.home_assistant_websocket,
+                "call_webhook",
+                return_value=json.dumps(
+                    {
+                        "result": "ok",
+                        "language": "en",
+                        "integration_version": main.APP_VERSION,
+                    }
+                ),
+            ),
         ):
             main.call_home_assistant_webhook({"action": "get_language"})
             state = main.home_assistant_integration_snapshot()
@@ -1095,14 +1129,7 @@ class AppTests(unittest.TestCase):
         self.assertEqual(snapshot[0]["status"], "stopped")
         self.assertIsNone(snapshot[0]["rssi"])
 
-    def test_unconfigured_integration_reports_actionable_webhook_error(self):
-        error = main.HTTPError(
-            "http://homeassistant:8123/api/webhook/test",
-            404,
-            "Not Found",
-            {},
-            None,
-        )
+    def test_websocket_failure_reports_unavailable_integration(self):
         with (
             patch.object(
                 main,
@@ -1114,16 +1141,22 @@ class AppTests(unittest.TestCase):
                 },
             ),
             patch.dict(os.environ, {"SUPERVISOR_TOKEN": "test-token"}),
-            patch.object(main, "urlopen", side_effect=error),
+            patch.object(
+                main.home_assistant_websocket,
+                "call_webhook",
+                side_effect=main.HomeAssistantWebSocketError(
+                    "authentication failed"
+                ),
+            ),
         ):
             with self.assertRaisesRegex(
                 main.HomeAssistantSyncError,
-                "install and confirm the Health Easy integration",
+                "WebSocket request failed",
             ):
                 main.call_home_assistant_webhook({"action": "get_language"})
             state = main.home_assistant_integration_snapshot()
 
-        self.assertEqual(state["state"], "setup_required")
+        self.assertEqual(state["state"], "unavailable")
 
     def test_failed_home_assistant_sync_keeps_app_device_pending(self):
         candidate = {

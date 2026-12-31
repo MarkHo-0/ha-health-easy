@@ -320,16 +320,6 @@ renameForm.addEventListener("submit", async (event) => {
 
 async function initialize() {
   await loadStatus();
-  try {
-    const result = await postJson("api/home-assistant/sync");
-    if (result.synced) {
-      await loadStatus();
-    }
-  } catch (error) {
-    setHomeStatus(
-      translate("home.deviceSyncError", { message: error.message }),
-    );
-  }
 }
 
 initialize();

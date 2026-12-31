@@ -40,7 +40,7 @@ PYTHONPATH=app python -m unittest discover -s app/tests -v
 ## Architecture
 
 - `app/ble_service.py`: BLE scanning, registered-device connections, GATT notifications, and measurement buffering.
-- `app/event.py` and `app/ha_status_listener.py`: thread-safe event bus and Home Assistant connection-status updates.
+- `app/event.py`, `app/ha_status_listener.py`, and `app/ha_websocket.py`: thread-safe event handling and authenticated Home Assistant WebSocket updates.
 - `app/devices/fg2415lb/` and `app/devices/er307uwb/`: model-specific BLE parsing, SQL schemas, persistence, pages, and assets.
 - `app/main.py`, `app/person.py`, `app/templates/`, and `app/static/`: Flask API, shared Person binding, and frontend.
 - `app/schema.sql`: shared registered-device and Person-binding schemas.

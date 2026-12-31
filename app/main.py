@@ -22,6 +22,10 @@ from ha_status_listener import (
     HomeAssistantButtonListener,
     HomeAssistantStatusListener,
 )
+from ha_websocket import (
+    HomeAssistantWebSocketClient,
+    HomeAssistantWebSocketError,
+)
 import person as person_manager
 
 
@@ -47,6 +51,10 @@ _HOME_ASSISTANT_INTEGRATION_STATE = {
 }
 _HOME_ASSISTANT_INTEGRATION_LOCK = threading.Lock()
 VERSION_PATTERN = re.compile(r"^(\d+)\.(\d+)\.(\d+)$")
+home_assistant_websocket = HomeAssistantWebSocketClient()
+_HOME_ASSISTANT_REFERENCE_LOCK = threading.Lock()
+_HOME_ASSISTANT_LANGUAGE: str | None = None
+_HOME_ASSISTANT_PEOPLE: list[dict] | None = None
 
 app = Flask(__name__)
 app.wsgi_app = ProxyFix(app.wsgi_app, x_prefix=1)
@@ -196,7 +204,9 @@ def _set_home_assistant_integration_state(state, message=None):
 
 def home_assistant_integration_snapshot():
     with _HOME_ASSISTANT_INTEGRATION_LOCK:
-        return dict(_HOME_ASSISTANT_INTEGRATION_STATE)
+        snapshot = dict(_HOME_ASSISTANT_INTEGRATION_STATE)
+    snapshot["websocket_connected"] = home_assistant_websocket.connected
+    return snapshot
 
 
 def _version_tuple(version):
@@ -251,59 +261,19 @@ def publish_integration_discovery(webhook_id):
     return response_data["uuid"]
 
 
-def _webhook_request(endpoint, payload, token):
-    headers = {"Content-Type": "application/json"}
-    if endpoint.startswith("http://supervisor/"):
-        headers["Authorization"] = f"Bearer {token}"
-    return Request(
-        endpoint,
-        data=json.dumps(payload).encode("utf-8"),
-        headers=headers,
-        method="POST",
-    )
-
-
 def call_home_assistant_webhook(payload):
     webhook_id = home_assistant_webhook_id()
-    token = os.environ["SUPERVISOR_TOKEN"]
-    endpoint = f"http://homeassistant:8123/api/webhook/{webhook_id}"
     try:
-        with urlopen(
-            _webhook_request(endpoint, payload, token), timeout=10
-        ) as response:
-            response_body = response.read()
-    except HTTPError as error:
-        if error.code == 404:
-            _set_home_assistant_integration_state(
-                "setup_required",
-                "Health Easy integration is not configured.",
-            )
-            raise HomeAssistantSyncError(
-                "Health Easy integration webhook is not configured; install and "
-                "confirm the Health Easy integration in Home Assistant."
-            ) from error
+        response_body = home_assistant_websocket.call_webhook(
+            webhook_id, payload
+        )
+    except HomeAssistantWebSocketError as error:
         _set_home_assistant_integration_state(
             "unavailable",
-            f"Home Assistant returned HTTP {error.code}.",
+            "Home Assistant WebSocket is unavailable.",
         )
         raise HomeAssistantSyncError(
-            f"Home Assistant internal webhook returned HTTP {error.code}."
-        ) from error
-    except URLError as error:
-        _set_home_assistant_integration_state(
-            "unavailable",
-            "Home Assistant is unreachable.",
-        )
-        raise HomeAssistantSyncError(
-            f"Could not reach the Home Assistant internal webhook: {error.reason}."
-        ) from error
-    except (TimeoutError, OSError) as error:
-        _set_home_assistant_integration_state(
-            "unavailable",
-            "Home Assistant response was incomplete.",
-        )
-        raise HomeAssistantSyncError(
-            "Home Assistant internal webhook returned an incomplete response."
+            f"Home Assistant WebSocket request failed: {error}"
         ) from error
 
     try:
@@ -313,8 +283,8 @@ def call_home_assistant_webhook(payload):
                 "",
                 0,
             )
-        result = json.loads(response_body.decode("utf-8"))
-    except (UnicodeDecodeError, json.JSONDecodeError) as error:
+        result = json.loads(response_body)
+    except json.JSONDecodeError as error:
         if not response_body:
             _set_home_assistant_integration_state(
                 "update_required",
@@ -333,16 +303,9 @@ def call_home_assistant_webhook(payload):
             "Home Assistant returned invalid JSON.",
         )
         raise HomeAssistantSyncError(
-            f"Home Assistant internal webhook returned invalid JSON ({preview})."
+            f"Home Assistant webhook returned invalid JSON ({preview})."
         ) from error
 
-    if (
-        isinstance(result, dict)
-        and result.get("result") == "ok"
-        and isinstance(result.get("data"), dict)
-        and result["data"].get("result") == "ok"
-    ):
-        result = result["data"]
     if not isinstance(result, dict) or result.get("result") != "ok":
         _set_home_assistant_integration_state(
             "unavailable",
@@ -367,6 +330,10 @@ def call_home_assistant_webhook(payload):
 
 
 def home_assistant_language():
+    global _HOME_ASSISTANT_LANGUAGE
+    with _HOME_ASSISTANT_REFERENCE_LOCK:
+        if _HOME_ASSISTANT_LANGUAGE is not None:
+            return _HOME_ASSISTANT_LANGUAGE
     try:
         result = call_home_assistant_webhook({"action": "get_language"})
     except HomeAssistantSyncError as error:
@@ -388,14 +355,18 @@ def home_assistant_language():
         or normalized.startswith("zh-hant-")
         or normalized in {"zh-tw", "zh-hk", "zh-mo"}
     ):
-        return "zh-Hant"
-    if normalized == "en" or normalized.startswith("en-"):
-        return "en"
+        normalized_language = "zh-Hant"
+    elif normalized == "en" or normalized.startswith("en-"):
+        normalized_language = "en"
+    else:
+        LOGGER.info(
+            "Home Assistant language %s is not supported; using English.", language
+        )
+        normalized_language = "en"
 
-    LOGGER.info(
-        "Home Assistant language %s is not supported; using English.", language
-    )
-    return "en"
+    with _HOME_ASSISTANT_REFERENCE_LOCK:
+        _HOME_ASSISTANT_LANGUAGE = normalized_language
+    return normalized_language
 
 
 @app.context_processor
@@ -462,10 +433,21 @@ def send_device_name_to_home_assistant(device):
 
 
 def person_webhook_request(payload):
+    global _HOME_ASSISTANT_PEOPLE
+    if payload.get("action") == "list_people":
+        with _HOME_ASSISTANT_REFERENCE_LOCK:
+            if _HOME_ASSISTANT_PEOPLE is not None:
+                return {"result": "ok", "people": _HOME_ASSISTANT_PEOPLE}
     try:
-        return call_home_assistant_webhook(payload)
+        result = call_home_assistant_webhook(payload)
     except HomeAssistantSyncError as error:
         raise person_manager.PersonDirectoryUnavailable(str(error)) from error
+    if payload.get("action") == "list_people":
+        people = result.get("people")
+        if isinstance(people, list):
+            with _HOME_ASSISTANT_REFERENCE_LOCK:
+                _HOME_ASSISTANT_PEOPLE = people
+    return result
 
 
 person_manager.configure(app, connect_database, person_webhook_request)
@@ -547,28 +529,100 @@ ble_manager = BLEManager(persist_scale_measurement)
 
 
 def send_device_online_status(address, online):
-    call_home_assistant_webhook(
+    home_assistant_websocket.enqueue_webhook(
+        f"online:{address.upper()}",
+        home_assistant_webhook_id(),
         {
             "action": "set_online",
             "mac_address": address,
             "online": online,
-        }
+        },
     )
 
 
 def send_device_button_event(address, event_type, duration_seconds):
-    call_home_assistant_webhook(
+    home_assistant_websocket.enqueue_webhook(
+        f"button:{address.upper()}:{time.monotonic_ns()}",
+        home_assistant_webhook_id(),
         {
             "action": "set_button_event",
             "mac_address": address,
             "event_type": event_type,
             "duration_seconds": duration_seconds,
-        }
+        },
     )
 
 
 ha_status_listener = HomeAssistantStatusListener(send_device_online_status)
 ha_button_listener = HomeAssistantButtonListener(send_device_button_event)
+
+
+def invalidate_home_assistant_references() -> None:
+    global _HOME_ASSISTANT_LANGUAGE, _HOME_ASSISTANT_PEOPLE
+    with _HOME_ASSISTANT_REFERENCE_LOCK:
+        _HOME_ASSISTANT_LANGUAGE = None
+        _HOME_ASSISTANT_PEOPLE = None
+
+
+def handle_home_assistant_device_name(data: dict) -> None:
+    address = data.get("mac_address")
+    name = data.get("name")
+    if (
+        not isinstance(address, str)
+        or not MAC_PATTERN.fullmatch(address)
+        or not isinstance(name, str)
+        or not (1 <= len(name.strip()) <= 80)
+    ):
+        LOGGER.warning("Ignored invalid Home Assistant device-name event.")
+        return
+    normalized_address = address.upper()
+    normalized_name = name.strip()
+    try:
+        if rename_registered_device(normalized_address, normalized_name):
+            ble_manager.rename_device(normalized_address, normalized_name)
+    except sqlite3.Error:
+        LOGGER.exception(
+            "Could not save Home Assistant name for %s.",
+            normalized_address,
+        )
+
+
+def handle_home_assistant_reference_update(_data: dict) -> None:
+    invalidate_home_assistant_references()
+
+
+def handle_home_assistant_websocket_status(connected: bool) -> None:
+    if not connected:
+        _set_home_assistant_integration_state(
+            "unavailable",
+            "Home Assistant WebSocket is unavailable.",
+        )
+
+
+def sync_home_assistant_after_connect() -> None:
+    invalidate_home_assistant_references()
+    home_assistant_language()
+    try:
+        sync_pending_home_assistant_devices_once()
+        sync_home_assistant_device_data_once()
+    except sqlite3.Error:
+        LOGGER.exception("Could not sync Home Assistant data after reconnect.")
+
+
+home_assistant_websocket.subscribe_event(
+    "health_easy_device_name_updated",
+    handle_home_assistant_device_name,
+)
+home_assistant_websocket.subscribe_event(
+    "health_easy_reference_updated",
+    handle_home_assistant_reference_update,
+)
+home_assistant_websocket.set_status_callback(
+    handle_home_assistant_websocket_status
+)
+home_assistant_websocket.set_connected_callback(
+    sync_home_assistant_after_connect
+)
 
 
 @app.before_request
@@ -706,18 +760,6 @@ def registered_device_status_snapshot():
             }
         )
     return devices
-
-
-@app.post("/api/home-assistant/sync")
-def api_sync_home_assistant_device_data():
-    if not os.environ.get("SUPERVISOR_TOKEN"):
-        return jsonify(synced=False)
-    try:
-        sync_home_assistant_device_data_once()
-    except sqlite3.Error:
-        LOGGER.exception("Could not sync Home Assistant device data.")
-        return jsonify(error="device_sync_failed"), 500
-    return jsonify(synced=True)
 
 
 @app.put("/api/devices/<address>/name")
@@ -900,6 +942,7 @@ if __name__ == "__main__":
     initialize_database()
     ble_manager.load_registered_devices(registered_devices())
     if os.environ.get("SUPERVISOR_TOKEN"):
+        home_assistant_websocket.start()
         ha_status_listener.start()
         ha_button_listener.start()
     ble_manager.start()

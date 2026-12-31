@@ -7,7 +7,8 @@ from pathlib import Path
 from aiohttp.web import Request, Response
 from homeassistant.components import persistent_notification, webhook
 from homeassistant.config_entries import ConfigEntry
-from homeassistant.core import HomeAssistant
+from homeassistant.const import EVENT_STATE_CHANGED
+from homeassistant.core import Event, HomeAssistant
 from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers.dispatcher import async_dispatcher_send
 
@@ -15,6 +16,8 @@ from .const import (
     CONF_WEBHOOK_ID,
     DOMAIN,
     EVENT_CONFIRM_BUTTON,
+    EVENT_DEVICE_NAME_UPDATED,
+    EVENT_REFERENCE_UPDATED,
     OPTION_SIDEBAR_NOTICE_SHOWN,
     PLATFORMS,
     SIGNAL_CONFIRM_BUTTON,
@@ -83,13 +86,85 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> None:
         return await async_handle_device(hass, entry.entry_id, request)
 
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
+    device_registry = dr.async_get(hass)
+
+    def handle_device_registry_update(event: Event) -> None:
+        data = event.data
+        if data.get("action") != "update":
+            return
+        changes = data.get("changes")
+        if not isinstance(changes, dict) or not (
+            "name" in changes or "name_by_user" in changes
+        ):
+            return
+        device_id = data.get("device_id")
+        if not isinstance(device_id, str):
+            return
+        registered_device = device_registry.async_get(device_id)
+        if (
+            registered_device is None
+            or entry.entry_id not in registered_device.config_entries
+        ):
+            return
+        identifier = next(
+            (
+                value
+                for domain, value in registered_device.identifiers
+                if domain == DOMAIN
+            ),
+            None,
+        )
+        if identifier is None:
+            return
+        hass.bus.async_fire(
+            EVENT_DEVICE_NAME_UPDATED,
+            {
+                "mac_address": identifier,
+                "name": (
+                    registered_device.name_by_user
+                    or registered_device.name
+                    or identifier
+                ),
+            },
+        )
+
+    def handle_reference_update(event: Event) -> None:
+        data = event.data
+        entity_id = data.get("entity_id")
+        old_state = data.get("old_state")
+        new_state = data.get("new_state")
+        if not isinstance(entity_id, str) or not entity_id.startswith("person."):
+            return
+        old_identity = (
+            old_state.attributes.get("friendly_name"),
+            old_state.attributes.get("entity_picture"),
+        ) if old_state is not None else (None, None)
+        new_identity = (
+            new_state.attributes.get("friendly_name"),
+            new_state.attributes.get("entity_picture"),
+        ) if new_state is not None else (None, None)
+        if old_identity != new_identity:
+            hass.bus.async_fire(EVENT_REFERENCE_UPDATED)
+
+    entry.async_on_unload(
+        hass.bus.async_listen(
+            dr.EVENT_DEVICE_REGISTRY_UPDATED,
+            handle_device_registry_update,
+        )
+    )
+    entry.async_on_unload(
+        hass.bus.async_listen(
+            EVENT_STATE_CHANGED,
+            handle_reference_update,
+        )
+    )
     webhook.async_register(
         hass,
         DOMAIN,
         "Health Easy",
         entry.data[CONF_WEBHOOK_ID],
         handle_device,
-        local_only=True,
+        local_only=False,
         allowed_methods={"POST"},
     )
 

@@ -17,6 +17,7 @@ panel_icon: mdi:heart-pulse
 panel_title: "Health"
 panel_admin: false
 host_dbus: true
+homeassistant_api: true
 discovery:
   - health_easy
 watchdog: "http://[HOST]:8099/health"
