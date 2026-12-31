@@ -29,7 +29,7 @@ logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(mess
 LOGGER = logging.getLogger("health_easy")
 
 DB_PATH = os.environ.get("DB_PATH", "/data/health_easy.sqlite3")
-APP_VERSION = "0.1.10"
+APP_VERSION = "0.1.11"
 SCHEMA_PATH = Path(__file__).with_name("schema.sql")
 MAC_PATTERN = re.compile(r"^(?:[0-9A-Fa-f]{2}:){5}[0-9A-Fa-f]{2}$")
 DISCOVERY_DOMAIN = "health_easy"
