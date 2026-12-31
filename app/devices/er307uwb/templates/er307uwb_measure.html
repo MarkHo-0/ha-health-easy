@@ -3,6 +3,7 @@
 {% block device_content %}
   <section class="device-card measurement-card">
     <h2 data-i18n="ruler.measure.title">Continuous measurements</h2>
+    <p class="ruler-live-reading" id="ruler-live" aria-live="polite" data-i18n="ruler.liveWaiting">Waiting for live ruler value</p>
     <p class="reading" id="ruler-count" data-i18n="ruler.waiting">Waiting for ruler reading</p>
     <p class="reading-meta" data-i18n="ruler.instructions">Each button press adds a reading to this batch. Confirm to save them together.</p>
     <ul class="pending-readings" id="ruler-measurements"></ul>

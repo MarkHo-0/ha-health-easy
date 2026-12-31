@@ -1,11 +1,20 @@
 (() => {
   const page = document.querySelector("#measurement-page");
+  const live = document.querySelector("#ruler-live");
   const count = document.querySelector("#ruler-count");
   const list = document.querySelector("#ruler-measurements");
   const confirm = document.querySelector("#ruler-confirm");
   const translate = window.HealthEasyI18n.translate;
 
-  window.HealthEasyMeasurementView = ({ pending }) => {
+  window.HealthEasyMeasurementView = ({ pending, live: liveReading }) => {
+    if (liveReading) {
+      live.textContent = translate(
+        liveReading.button_pressed ? "ruler.liveLocked" : "ruler.liveMeasuring",
+        { value: liveReading.length_cm.toFixed(1) },
+      );
+    } else {
+      live.textContent = translate("ruler.liveWaiting");
+    }
     count.textContent = pending.length
       ? translate(
           pending.length === 1 ? "ruler.countOne" : "ruler.countMany",

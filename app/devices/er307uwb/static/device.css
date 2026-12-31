@@ -1,3 +1,12 @@
+.ruler-live-reading {
+  margin: 6px 0 16px;
+  color: var(--primary-color);
+  font-size: 30px;
+  font-variant-numeric: tabular-nums;
+  font-weight: 700;
+  text-align: center;
+}
+
 .pending-readings {
   max-height: 150px;
   margin: 10px 0;

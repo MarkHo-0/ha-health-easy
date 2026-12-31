@@ -48,6 +48,7 @@ class BLEManager:
         self._candidates: dict[str, dict[str, Any]] = {}
         self._pending_ruler_lock = threading.Lock()
         self._pending_ruler_readings: list[dict[str, Any]] = []
+        self._ruler_live_readings: dict[str, dict[str, Any]] = {}
         self._next_ruler_reading_id = 1
         self._ruler_locked: dict[str, bool] = {}
         self._ruler_unlocked_since: dict[str, float | None] = {}
@@ -184,6 +185,11 @@ class BLEManager:
                 for reading in self._pending_ruler_readings
                 if address is None or reading["mac_address"] == address.upper()
             ]
+
+    def ruler_live_snapshot(self, address: str) -> dict[str, Any] | None:
+        with self._pending_ruler_lock:
+            reading = self._ruler_live_readings.get(address.upper())
+            return dict(reading) if reading is not None else None
 
     def start_scale_measurement(self, address: str) -> None:
         normalized = address.upper()
@@ -633,30 +639,43 @@ class BLEManager:
     def _collect_ruler_measurement(
         self, address: str, reading: dict[str, Any]
     ) -> None:
+        normalized_address = address.upper()
         now = time.monotonic()
+        if reading.get("device_type") in ("0xA0", "0xA1"):
+            with self._pending_ruler_lock:
+                self._ruler_live_readings[normalized_address] = {
+                    "mac_address": normalized_address,
+                    "length_cm": reading["length_cm"],
+                    "length_mm": reading["length_mm"],
+                    "length_inch": reading["length_inch"],
+                    "length_ft": reading["length_ft"],
+                    "length_ft_in": reading["length_ft_in"],
+                    "button_pressed": reading["button_pressed"],
+                    "received_at": datetime.now(timezone.utc).isoformat(),
+                }
         if not reading["button_pressed"]:
-            if self._ruler_unlocked_since.get(address) is None:
-                self._ruler_unlocked_since[address] = now
-            elif now - self._ruler_unlocked_since[address] >= 1:
-                self._ruler_locked[address] = False
+            if self._ruler_unlocked_since.get(normalized_address) is None:
+                self._ruler_unlocked_since[normalized_address] = now
+            elif now - self._ruler_unlocked_since[normalized_address] >= 1:
+                self._ruler_locked[normalized_address] = False
             return
 
-        self._ruler_unlocked_since[address] = None
-        if self._ruler_locked.get(address, False):
+        self._ruler_unlocked_since[normalized_address] = None
+        if self._ruler_locked.get(normalized_address, False):
             return
 
         with self._pending_ruler_lock:
             self._pending_ruler_readings.append(
                 {
                     "id": self._next_ruler_reading_id,
-                    "mac_address": address,
+                    "mac_address": normalized_address,
                     "length_cm": reading["length_cm"],
                     "length_mm": reading["length_mm"],
                     "measured_at": datetime.now(timezone.utc).isoformat(),
                 }
             )
             self._next_ruler_reading_id += 1
-        self._ruler_locked[address] = True
+        self._ruler_locked[normalized_address] = True
 
     def _enqueue(
         self, address: str, reading_type: str, reading: dict[str, Any]

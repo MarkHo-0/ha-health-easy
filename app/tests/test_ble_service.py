@@ -221,6 +221,31 @@ class BLEServiceTests(unittest.TestCase):
         self.assertEqual(len(pending), 1)
         self.assertEqual(pending[0]["length_cm"], 150.0)
 
+    def test_ruler_live_snapshot_tracks_unlocked_and_locked_frames(self):
+        address = "AA:BB:CC:DD:EE:FF"
+        self.manager._on_notification(
+            address,
+            "ER307UWB",
+            "0000feb2-0000-1000-8000-00805f9b34fb",
+            bytes.fromhex("AC 53 A0 01 2C 09 00 16"),
+        )
+
+        live = self.manager.ruler_live_snapshot(address)
+        self.assertIsNotNone(live)
+        self.assertEqual(live["length_cm"], 3.0)
+        self.assertFalse(live["button_pressed"])
+
+        self.manager._on_notification(
+            address,
+            "ER307UWB",
+            "0000feb2-0000-1000-8000-00805f9b34fb",
+            bytes.fromhex("AC 53 A1 01 2C 09 00 17"),
+        )
+
+        live = self.manager.ruler_live_snapshot(address)
+        self.assertTrue(live["button_pressed"])
+        self.assertEqual(len(self.manager.pending_ruler_snapshot(address)), 1)
+
     def test_ruler_initialization_writes_after_subscribe_delay(self):
         address = "AA:BB:CC:DD:EE:FF"
         characteristic = object()

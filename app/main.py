@@ -569,6 +569,7 @@ def api_device_measurement(address):
         return jsonify(
             kind="ruler",
             pending=ble_manager.pending_ruler_snapshot(device["mac_address"]),
+            live=ble_manager.ruler_live_snapshot(device["mac_address"]),
         )
     abort(404)
 
