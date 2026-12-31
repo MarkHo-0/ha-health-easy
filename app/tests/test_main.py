@@ -24,6 +24,7 @@ class AppTests(unittest.TestCase):
         self.assertEqual(response.status_code, 200)
         self.assertIn(b'<html lang="en">', response.data)
         self.assertIn(b'<meta name="color-scheme" content="light dark">', response.data)
+        self.assertIn(b'data-i18n="home.title"', response.data)
         self.assertIn(b'href="static/app.css"', response.data)
         self.assertIn(b'src="static/i18n/en.js"', response.data)
         self.assertIn(b'src="static/i18n.js"', response.data)
@@ -40,9 +41,13 @@ class AppTests(unittest.TestCase):
         dockerfile = (Path(__file__).parents[1] / "Dockerfile").read_text(
             encoding="utf-8"
         )
+        config = (Path(__file__).parents[1] / "config.yaml").read_text(
+            encoding="utf-8"
+        )
 
         self.assertIn("apk add --no-cache bluez python3 py3-pip", dockerfile)
         self.assertIn("COPY *.py schema.sql ./", dockerfile)
+        self.assertIn('panel_title: "Health"', config)
 
     def test_theme_follows_system_dark_mode(self):
         stylesheet = (Path(__file__).parents[1] / "static" / "app.css").read_text(
@@ -728,6 +733,24 @@ class AppTests(unittest.TestCase):
             },
         )
 
+    def test_webhook_accepts_supervisor_wrapped_response(self):
+        response = Mock()
+        response.__enter__ = Mock(return_value=response)
+        response.__exit__ = Mock(return_value=False)
+        response.read.return_value = (
+            b'{"result":"ok","data":{"result":"ok","language":"zh-Hant"}}'
+        )
+
+        with (
+            patch.dict(os.environ, {"SUPERVISOR_TOKEN": "test-token"}),
+            patch.object(main, "urlopen", return_value=response),
+        ):
+            result = main.call_home_assistant_webhook(
+                {"action": "get_language"}
+            )
+
+        self.assertEqual(result["language"], "zh-Hant")
+
     def test_unconfigured_integration_reports_actionable_webhook_error(self):
         error = main.HTTPError(
             "http://supervisor/core/api/webhook/test",
@@ -737,6 +760,15 @@ class AppTests(unittest.TestCase):
             None,
         )
         with (
+            patch.object(
+                main,
+                "_HOME_ASSISTANT_INTEGRATION_STATE",
+                {
+                    "state": "unchecked",
+                    "message": None,
+                    "checked_at": None,
+                },
+            ),
             patch.dict(os.environ, {"SUPERVISOR_TOKEN": "test-token"}),
             patch.object(main, "urlopen", side_effect=error),
         ):
@@ -745,6 +777,9 @@ class AppTests(unittest.TestCase):
                 "install and confirm the Health Easy integration",
             ):
                 main.call_home_assistant_webhook({"action": "get_language"})
+            state = main.home_assistant_integration_snapshot()
+
+        self.assertEqual(state["state"], "setup_required")
 
     def test_failed_home_assistant_sync_keeps_app_device_pending(self):
         candidate = {
@@ -865,6 +900,21 @@ class AppTests(unittest.TestCase):
             response.json["discovery"],
             {"active": False, "remaining_seconds": 0, "candidates": []},
         )
+
+    def test_status_exposes_home_assistant_integration_setup_state(self):
+        with patch.object(
+            main,
+            "home_assistant_integration_snapshot",
+            return_value={
+                "state": "setup_required",
+                "message": "Health Easy integration is not configured.",
+                "checked_at": "2026-12-31T19:28:00+00:00",
+            },
+        ):
+            response = self.client.get("/api/status")
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json["integration"]["state"], "setup_required")
 
 
 if __name__ == "__main__":

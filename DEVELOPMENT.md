@@ -47,7 +47,7 @@ PYTHONPATH=app python -m unittest discover -s app/tests -v
 - `app/config.yaml`: Home Assistant App metadata and runtime configuration.
 - `custom_components/health_easy/`: HACS integration, webhook, device registry, and `Online` binary sensors.
 
-The App uses a local-only Home Assistant webhook through the Supervisor Core API proxy and SQLite at `/data/health_easy.sqlite3`. The `homeassistant_api` permission is required for the proxy. No external database is required. Each device model has its own measurement table; physical devices do not get separate tables. Measurement pages poll connection status every two seconds.
+The App uses a local-only Home Assistant webhook through the Supervisor Core API proxy and SQLite at `/data/health_easy.sqlite3`. The `homeassistant_api` permission is required for the port-independent proxy. No external database is required. Each device model has its own measurement table; physical devices do not get separate tables. Measurement pages poll connection status every two seconds.
 
 ## Development and releases
 

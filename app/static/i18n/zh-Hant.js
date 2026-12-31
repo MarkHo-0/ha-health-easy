@@ -2,6 +2,7 @@ window.HealthEasyMessages = {
   language: "zh-Hant",
   messages: {
     "home.intro": "iComon / Welland 藍牙測量記錄",
+    "home.title": "健康",
     "home.databaseConnecting": "正在連接資料庫…",
     "home.addDevice": "新增設備",
     "home.discoveryHelp": "手動探測 3 分鐘；只有探測期間才會列出未登記設備。",
@@ -13,6 +14,8 @@ window.HealthEasyMessages = {
     "home.emptyDevicesNonAdmin": "目前沒有可用設備，請聯絡 Home Assistant 管理員新增。",
     "home.note": "選擇已加入的設備開始測量。體脂秤會先顯示即時體重，再等待體態與電極值；卷尺可累積多次讀值後再確認。只需在 Home Assistant 設定一次 Health Easy 整合，之後加入的設備會自動註冊。",
     "home.databaseConnected": "SQLite 已連線：{path} · 每 2 秒更新",
+    "home.integrationSetupRequired": "Health Easy 尚未連接 Home Assistant。請前往「設定 > 裝置與服務」確認 Health Easy 整合設定，完成後返回此頁；已加入的設備會自動同步。",
+    "home.integrationUnavailable": "Health Easy 目前無法連接 Home Assistant 整合。請確認整合已安裝並載入，稍候重試或重新啟動 App。",
     "home.statusLoadError": "無法讀取 App 狀態：{message}",
     "home.discoveryError": "設備探測失敗：{message}",
     "home.deviceAdded": "設備已加入 App 與 Home Assistant。",

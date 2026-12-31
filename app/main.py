@@ -26,10 +26,16 @@ logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(mess
 LOGGER = logging.getLogger("health_easy")
 
 DB_PATH = os.environ.get("DB_PATH", "/data/health_easy.sqlite3")
-APP_VERSION = "0.1.4"
+APP_VERSION = "0.1.5"
 SCHEMA_PATH = Path(__file__).with_name("schema.sql")
 MAC_PATTERN = re.compile(r"^(?:[0-9A-Fa-f]{2}:){5}[0-9A-Fa-f]{2}$")
 DISCOVERY_DOMAIN = "health_easy"
+_HOME_ASSISTANT_INTEGRATION_STATE = {
+    "state": "unchecked",
+    "message": None,
+    "checked_at": None,
+}
+_HOME_ASSISTANT_INTEGRATION_LOCK = threading.Lock()
 
 app = Flask(__name__)
 app.wsgi_app = ProxyFix(app.wsgi_app, x_prefix=1)
@@ -156,6 +162,22 @@ def home_assistant_webhook_id():
     ).hexdigest()
 
 
+def _set_home_assistant_integration_state(state, message=None):
+    with _HOME_ASSISTANT_INTEGRATION_LOCK:
+        _HOME_ASSISTANT_INTEGRATION_STATE.update(
+            {
+                "state": state,
+                "message": message,
+                "checked_at": datetime.now(timezone.utc).isoformat(),
+            }
+        )
+
+
+def home_assistant_integration_snapshot():
+    with _HOME_ASSISTANT_INTEGRATION_LOCK:
+        return dict(_HOME_ASSISTANT_INTEGRATION_STATE)
+
+
 def publish_integration_discovery(webhook_id):
     token = os.environ.get("SUPERVISOR_TOKEN")
     if not token:
@@ -201,43 +223,89 @@ def publish_integration_discovery(webhook_id):
     return response_data["uuid"]
 
 
+def _webhook_request(endpoint, payload, token):
+    headers = {"Content-Type": "application/json"}
+    if endpoint.startswith("http://supervisor/"):
+        headers["Authorization"] = f"Bearer {token}"
+    return Request(
+        endpoint,
+        data=json.dumps(payload).encode("utf-8"),
+        headers=headers,
+        method="POST",
+    )
+
+
 def call_home_assistant_webhook(payload):
     webhook_id = home_assistant_webhook_id()
     token = os.environ["SUPERVISOR_TOKEN"]
-    webhook_request = Request(
-        f"http://supervisor/core/api/webhook/{webhook_id}",
-        data=json.dumps(payload).encode("utf-8"),
-        headers={
-            "Authorization": f"Bearer {token}",
-            "Content-Type": "application/json",
-        },
-        method="POST",
-    )
+    endpoint = f"http://supervisor/core/api/webhook/{webhook_id}"
     try:
-        with urlopen(webhook_request, timeout=10) as response:
-            result = json.loads(response.read().decode("utf-8"))
+        with urlopen(
+            _webhook_request(endpoint, payload, token), timeout=10
+        ) as response:
+            response_body = response.read()
     except HTTPError as error:
         if error.code == 404:
+            _set_home_assistant_integration_state(
+                "setup_required",
+                "Health Easy integration is not configured.",
+            )
             raise HomeAssistantSyncError(
                 "Health Easy integration webhook is not configured; install and "
                 "confirm the Health Easy integration in Home Assistant."
             ) from error
+        _set_home_assistant_integration_state(
+            "unavailable",
+            f"Home Assistant returned HTTP {error.code}.",
+        )
         raise HomeAssistantSyncError(
-            f"Home Assistant webhook request returned HTTP {error.code}."
+            f"Home Assistant webhook proxy returned HTTP {error.code}."
         ) from error
     except URLError as error:
+        _set_home_assistant_integration_state(
+            "unavailable",
+            "Home Assistant is unreachable.",
+        )
         raise HomeAssistantSyncError(
             f"Could not reach Home Assistant through the Supervisor proxy: {error.reason}."
         ) from error
-    except (TimeoutError, OSError, UnicodeDecodeError, json.JSONDecodeError) as error:
+    except (TimeoutError, OSError) as error:
+        _set_home_assistant_integration_state(
+            "unavailable",
+            "Home Assistant response was incomplete.",
+        )
         raise HomeAssistantSyncError(
-            "Home Assistant returned an invalid webhook response."
+            "Home Assistant webhook proxy returned an incomplete response."
         ) from error
 
-    if not isinstance(result, dict) or result.get("result") != "ok":
-        raise HomeAssistantSyncError(
-            "Health Easy integration did not acknowledge the webhook request."
+    try:
+        result = json.loads(response_body.decode("utf-8"))
+    except (UnicodeDecodeError, json.JSONDecodeError) as error:
+        preview = repr(response_body[:160])
+        _set_home_assistant_integration_state(
+            "unavailable",
+            "Home Assistant returned invalid JSON.",
         )
+        raise HomeAssistantSyncError(
+            f"Home Assistant webhook proxy returned invalid JSON ({preview})."
+        ) from error
+
+    if (
+        isinstance(result, dict)
+        and result.get("result") == "ok"
+        and isinstance(result.get("data"), dict)
+        and result["data"].get("result") == "ok"
+    ):
+        result = result["data"]
+    if not isinstance(result, dict) or result.get("result") != "ok":
+        _set_home_assistant_integration_state(
+            "unavailable",
+            "Home Assistant integration returned an invalid acknowledgment.",
+        )
+        raise HomeAssistantSyncError(
+            f"Health Easy integration returned an invalid acknowledgment: {result!r}."
+        )
+    _set_home_assistant_integration_state("ready")
     return result
 
 
@@ -464,6 +532,7 @@ def api_status():
         database="sqlite",
         database_path=Path(DB_PATH).name,
         app_version=APP_VERSION,
+        integration=home_assistant_integration_snapshot(),
         devices=ble_manager.status_snapshot(),
         discovery=(
             ble_manager.discovery_snapshot()

@@ -13,6 +13,27 @@ const stateLabels = Object.fromEntries(
 );
 let discoveryRequestPending = false;
 
+function updateIntegrationStatus(integration) {
+  const notice = document.querySelector("#integration-status");
+  if (!notice || !integration || integration.state === "unchecked") {
+    return;
+  }
+  notice.hidden = integration.state === "ready";
+  notice.className = "integration-status";
+  if (integration.state === "ready") {
+    notice.textContent = "";
+    return;
+  }
+  notice.classList.add(
+    integration.state === "setup_required" ? "warning" : "error",
+  );
+  notice.textContent = translate(
+    integration.state === "setup_required"
+      ? "home.integrationSetupRequired"
+      : "home.integrationUnavailable",
+  );
+}
+
 function updateDevices(devices) {
   const container = document.querySelector("#registered-devices");
   container.replaceChildren();
@@ -123,6 +144,7 @@ async function loadStatus() {
     const status = await statusResponse.json();
     document.querySelector("#database-state").textContent =
       translate("home.databaseConnected", { path: status.database_path });
+    updateIntegrationStatus(status.integration);
     updateDevices(status.devices);
     updateDiscovery(status.discovery);
   } catch (error) {

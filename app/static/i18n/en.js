@@ -2,6 +2,7 @@ window.HealthEasyMessages = {
   language: "en",
   messages: {
     "home.intro": "iComon / Welland BLE measurements",
+    "home.title": "Health",
     "home.databaseConnecting": "Connecting to database…",
     "home.addDevice": "Add device",
     "home.discoveryHelp": "Discover for 3 minutes. Unknown devices appear only during discovery.",
@@ -13,6 +14,8 @@ window.HealthEasyMessages = {
     "home.emptyDevicesNonAdmin": "No devices are available yet. Ask a Home Assistant administrator to add one.",
     "home.note": "Select an added device to measure. The scale shows live weight first, then waits for body composition and electrode values. The ruler can collect multiple readings before confirmation. Set up the Health Easy integration once in Home Assistant; added devices will then be registered automatically.",
     "home.databaseConnected": "Database connected: {path} · refreshes every 2 seconds",
+    "home.integrationSetupRequired": "Health Easy is not connected to Home Assistant. Open Settings > Devices & services, confirm the Health Easy integration setup, then return here. Added devices will sync automatically.",
+    "home.integrationUnavailable": "Health Easy cannot currently reach the Home Assistant integration. Check that the integration is installed and loaded, then wait a moment or restart the App.",
     "home.statusLoadError": "Could not load App status: {message}",
     "home.discoveryError": "Device discovery failed: {message}",
     "home.deviceAdded": "Device added to the App and Home Assistant.",

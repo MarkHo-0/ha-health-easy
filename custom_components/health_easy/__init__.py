@@ -4,7 +4,7 @@ import json
 import re
 
 from aiohttp.web import Request, Response
-from homeassistant.components import webhook
+from homeassistant.components import persistent_notification, webhook
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers import device_registry as dr
@@ -13,6 +13,7 @@ from homeassistant.helpers.dispatcher import async_dispatcher_send
 from .const import (
     CONF_WEBHOOK_ID,
     DOMAIN,
+    OPTION_SIDEBAR_NOTICE_SHOWN,
     PLATFORMS,
     SIGNAL_DEVICE_ADDED,
     SIGNAL_DEVICE_ONLINE,
@@ -25,6 +26,34 @@ SUPPORTED_MODELS = {"FG2415LB": "scale", "ER307UWB": "ruler"}
 
 async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     hass.data.setdefault(DOMAIN, {})[entry.entry_id] = {"online": {}}
+    if not entry.options.get(OPTION_SIDEBAR_NOTICE_SHOWN):
+        if hass.config.language.casefold().startswith("zh"):
+            title = "開啟 Health Easy"
+            message = (
+                "Health Easy 已完成設定。前往「設定 > Apps > Health Easy」並選擇"
+                "「Open Web UI」；如希望保留入口，請在該頁啟用「Show in sidebar」。"
+            )
+        else:
+            title = "Open Health Easy"
+            message = (
+                "Health Easy is configured. Open Settings > Apps > Health Easy "
+                "and select Open Web UI. Enable Show in sidebar on that page "
+                "if you want a persistent entry."
+            )
+        persistent_notification.async_create(
+            hass,
+            message,
+            title=title,
+            notification_id=f"{DOMAIN}_show_sidebar",
+        )
+        hass.config_entries.async_update_entry(
+            entry,
+            options={
+                **entry.options,
+                OPTION_SIDEBAR_NOTICE_SHOWN: True,
+            },
+        )
+    entry.async_on_unload(entry.add_update_listener(async_reload_entry))
 
     async def handle_device(
         _hass: HomeAssistant, _webhook_id: str, request: Request
@@ -42,6 +71,10 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     )
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
     return True
+
+
+async def async_reload_entry(hass: HomeAssistant, entry: ConfigEntry) -> None:
+    await hass.config_entries.async_reload(entry.entry_id)
 
 
 async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
