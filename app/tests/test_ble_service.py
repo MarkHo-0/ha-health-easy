@@ -193,6 +193,9 @@ class BLEServiceTests(unittest.TestCase):
             "button_pressed": True,
             "length_cm": 150.0,
             "length_mm": 1500.0,
+            "length_inch": 59.06,
+            "length_ft": 4,
+            "length_ft_in": 11.06,
         }
         unlocked = {**locked, "button_pressed": False}
         with patch(

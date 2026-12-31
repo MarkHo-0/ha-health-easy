@@ -5,12 +5,23 @@
   const list = document.querySelector("#ruler-measurements");
   const confirm = document.querySelector("#ruler-confirm");
   const translate = window.HealthEasyI18n.translate;
+  const lengthUnit = page.dataset.lengthUnit;
+
+  function formatLength(measurement) {
+    if (lengthUnit === "in") {
+      return `${measurement.length_inch.toFixed(2)} in`;
+    }
+    if (lengthUnit === "ft") {
+      return `${measurement.length_ft} ft ${measurement.length_ft_in.toFixed(2)} in`;
+    }
+    return `${measurement.length_cm.toFixed(1)} cm`;
+  }
 
   window.HealthEasyMeasurementView = ({ pending, live: liveReading }) => {
     if (liveReading) {
       live.textContent = translate(
         liveReading.button_pressed ? "ruler.liveLocked" : "ruler.liveMeasuring",
-        { value: liveReading.length_cm.toFixed(1) },
+        { value: formatLength(liveReading) },
       );
     } else {
       live.textContent = translate("ruler.liveWaiting");
@@ -26,7 +37,7 @@
     for (const measurement of pending) {
       const item = document.createElement("li");
       item.textContent =
-        `${measurement.length_cm.toFixed(1)} cm · ${measurement.measured_at}`;
+        `${formatLength(measurement)} · ${measurement.measured_at}`;
       list.append(item);
     }
   };

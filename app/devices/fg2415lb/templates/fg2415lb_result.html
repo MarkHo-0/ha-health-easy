@@ -3,7 +3,7 @@
 {% block device_content %}
   <section class="device-card measurement-card">
     <h2 data-i18n="scale.result.title">Measurement result</h2>
-    <p class="reading">{{ "%.2f"|format(result.weight_kg) }} kg</p>
+    <p class="reading">{{ format_weight(result.weight_kg, weight_unit) }}</p>
     <p class="reading-meta">
       {{ result.received_at }}
       {% if result.command %} · {{ result.command }}{% endif %}

@@ -20,3 +20,9 @@ host_dbus: true
 discovery:
   - health_easy
 watchdog: "http://[HOST]:8099/health"
+options:
+  length_unit: cm
+  weight_unit: kg
+schema:
+  length_unit: list(cm|in|ft)
+  weight_unit: list(kg|香港斤|中國斤)

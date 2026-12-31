@@ -671,6 +671,9 @@ class BLEManager:
                     "mac_address": normalized_address,
                     "length_cm": reading["length_cm"],
                     "length_mm": reading["length_mm"],
+                    "length_inch": reading["length_inch"],
+                    "length_ft": reading["length_ft"],
+                    "length_ft_in": reading["length_ft_in"],
                     "measured_at": datetime.now(timezone.utc).isoformat(),
                 }
             )

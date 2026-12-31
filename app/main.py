@@ -30,6 +30,13 @@ APP_VERSION = "0.1.5"
 SCHEMA_PATH = Path(__file__).with_name("schema.sql")
 MAC_PATTERN = re.compile(r"^(?:[0-9A-Fa-f]{2}:){5}[0-9A-Fa-f]{2}$")
 DISCOVERY_DOMAIN = "health_easy"
+LENGTH_UNITS = {"cm", "in", "ft"}
+WEIGHT_UNITS = {"kg", "香港斤", "中國斤"}
+WEIGHT_KG_PER_UNIT = {
+    "kg": 1.0,
+    "香港斤": 0.60478982,
+    "中國斤": 0.5,
+}
 _HOME_ASSISTANT_INTEGRATION_STATE = {
     "state": "unchecked",
     "message": None,
@@ -346,6 +353,9 @@ def inject_home_assistant_language():
     return {
         "app_language": home_assistant_language(),
         "ha_is_admin": home_assistant_is_admin(),
+        "length_unit": configured_length_unit(),
+        "weight_unit": configured_weight_unit(),
+        "format_weight": format_weight,
     }
 
 
@@ -354,6 +364,24 @@ def home_assistant_is_admin():
         return False
     groups = request.headers.get("X-Remote-User-Groups", "")
     return "system-admin" in {group.strip() for group in groups.split(",")}
+
+
+def configured_length_unit():
+    unit = os.environ.get("LENGTH_UNIT", "cm")
+    return unit if unit in LENGTH_UNITS else "cm"
+
+
+def configured_weight_unit():
+    unit = os.environ.get("WEIGHT_UNIT", "kg")
+    return unit if unit in WEIGHT_UNITS else "kg"
+
+
+def format_weight(weight_kg, unit=None):
+    selected_unit = configured_weight_unit() if unit is None else unit
+    if selected_unit not in WEIGHT_UNITS:
+        selected_unit = "kg"
+    value = weight_kg / WEIGHT_KG_PER_UNIT[selected_unit]
+    return f"{value:.2f} {selected_unit}"
 
 
 def require_home_assistant_admin():

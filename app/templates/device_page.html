@@ -13,6 +13,8 @@
       class="panel"
       id="measurement-page"
       data-address="{{ device_view.mac_address }}"
+      data-length-unit="{{ length_unit }}"
+      data-weight-unit="{{ weight_unit }}"
       data-status-url="{{ url_for('api_status') }}"
       data-measurement-url="{{ url_for('api_device_measurement', address=device_view.mac_address) }}"
       data-confirm-url="{{ url_for('api_confirm_device_measurement', address=device_view.mac_address) }}"

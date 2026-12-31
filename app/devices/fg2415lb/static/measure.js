@@ -6,6 +6,12 @@
   const confirm = document.querySelector("#scale-confirm");
   const page = document.querySelector("#measurement-page");
   const translate = window.HealthEasyI18n.translate;
+  const weightUnit = page.dataset.weightUnit;
+  const kilogramsPerUnit = {
+    kg: 1,
+    香港斤: 0.60478982,
+    中國斤: 0.5,
+  };
 
   window.HealthEasyMeasurementView = ({ measurement }) => {
     if (!measurement) {
@@ -19,7 +25,9 @@
 
     weight.textContent = measurement.live_weight_kg === null
       ? translate("scale.waitingWeight")
-      : `${measurement.live_weight_kg.toFixed(2)} kg`;
+      : `${(
+          measurement.live_weight_kg / kilogramsPerUnit[weightUnit]
+        ).toFixed(2)} ${weightUnit}`;
     let phaseKey = `scale.phase.${measurement.stage}`;
     if (measurement.stage === "complete") {
       phaseKey = measurement.weight_only

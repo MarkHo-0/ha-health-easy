@@ -58,6 +58,22 @@ class AppTests(unittest.TestCase):
         self.assertIn("@media (prefers-color-scheme: dark)", stylesheet)
         self.assertIn("--card-background-color: #1c1f26", stylesheet)
 
+    def test_native_unit_options_validate_and_format_display_values(self):
+        config = (Path(__file__).parents[1] / "config.yaml").read_text(
+            encoding="utf-8"
+        )
+
+        with patch.dict(
+            os.environ,
+            {"LENGTH_UNIT": "in", "WEIGHT_UNIT": "中國斤"},
+        ):
+            self.assertEqual(main.configured_length_unit(), "in")
+            self.assertEqual(main.configured_weight_unit(), "中國斤")
+            self.assertEqual(main.format_weight(66.6), "133.20 中國斤")
+
+        self.assertIn("length_unit: list(cm|in|ft)", config)
+        self.assertIn("weight_unit: list(kg|香港斤|中國斤)", config)
+
     def test_app_uses_home_assistant_language(self):
         with patch.object(main, "home_assistant_language", return_value="zh-Hant"):
             response = self.client.get("/")
