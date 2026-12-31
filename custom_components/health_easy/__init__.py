@@ -13,9 +13,9 @@ from homeassistant.helpers.dispatcher import async_dispatcher_send
 from .const import (
     CONF_WEBHOOK_ID,
     DOMAIN,
+    EVENT_CONFIRM_BUTTON,
     OPTION_SIDEBAR_NOTICE_SHOWN,
     PLATFORMS,
-    EVENT_CONFIRM_BUTTON,
     SIGNAL_CONFIRM_BUTTON,
     SIGNAL_DEVICE_ADDED,
     SIGNAL_DEVICE_ONLINE,
@@ -26,7 +26,7 @@ MAC_PATTERN = re.compile(r"^(?:[0-9A-Fa-f]{2}:){5}[0-9A-Fa-f]{2}$")
 SUPPORTED_MODELS = {"FG2415LB": "scale", "ER307UWB": "ruler"}
 
 
-async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
+async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> None:
     hass.data.setdefault(DOMAIN, {})[entry.entry_id] = {
         "online": {},
         "button_events": {},
@@ -75,7 +75,6 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         local_only=True,
         allowed_methods={"POST"},
     )
-    return True
 
 
 async def async_reload_entry(hass: HomeAssistant, entry: ConfigEntry) -> None:

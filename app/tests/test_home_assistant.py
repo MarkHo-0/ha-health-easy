@@ -55,6 +55,7 @@ class HomeAssistantOnlineSensorTests(unittest.IsolatedAsyncioTestCase):
         )
         device_registry = _module(
             "homeassistant.helpers.device_registry",
+            DeviceInfo=dict,
             async_get=lambda _hass: registry,
         )
         dispatcher = _module(
@@ -77,11 +78,9 @@ class HomeAssistantOnlineSensorTests(unittest.IsolatedAsyncioTestCase):
             "homeassistant.helpers": _module("homeassistant.helpers"),
             "homeassistant.helpers.device_registry": device_registry,
             "homeassistant.helpers.dispatcher": dispatcher,
-            "homeassistant.helpers.entity": _module(
-                "homeassistant.helpers.entity", DeviceInfo=dict
-            ),
             "homeassistant.helpers.entity_platform": _module(
-                "homeassistant.helpers.entity_platform", AddEntitiesCallback=object
+                "homeassistant.helpers.entity_platform",
+                AddConfigEntryEntitiesCallback=object,
             ),
         }
         package = _module("health_easy_online_test")
@@ -184,6 +183,7 @@ class HomeAssistantOnlineSensorTests(unittest.IsolatedAsyncioTestCase):
             "homeassistant.helpers": _module("homeassistant.helpers"),
             "homeassistant.helpers.device_registry": _module(
                 "homeassistant.helpers.device_registry",
+                DeviceInfo=dict,
                 async_get=lambda _hass: registry,
             ),
             "homeassistant.helpers.dispatcher": _module(
@@ -193,11 +193,9 @@ class HomeAssistantOnlineSensorTests(unittest.IsolatedAsyncioTestCase):
                 )
                 and (lambda: None),
             ),
-            "homeassistant.helpers.entity": _module(
-                "homeassistant.helpers.entity", DeviceInfo=dict
-            ),
             "homeassistant.helpers.entity_platform": _module(
-                "homeassistant.helpers.entity_platform", AddEntitiesCallback=object
+                "homeassistant.helpers.entity_platform",
+                AddConfigEntryEntitiesCallback=object,
             ),
         }
         package = _module("health_easy_confirm_test")

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import logging
 import re
 from typing import Any
 
@@ -7,21 +8,22 @@ from homeassistant.components.sensor import SensorEntity
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers import device_registry as dr
+from homeassistant.helpers.device_registry import DeviceInfo
 from homeassistant.helpers.dispatcher import async_dispatcher_connect
-from homeassistant.helpers.entity import DeviceInfo
-from homeassistant.helpers.entity_platform import AddEntitiesCallback
+from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 
 from .const import DOMAIN, SIGNAL_CONFIRM_BUTTON, SIGNAL_DEVICE_ADDED
 
 
 MAC_PATTERN = re.compile(r"^(?:[0-9A-Fa-f]{2}:){5}[0-9A-Fa-f]{2}$")
 RULER_MODEL = "ER307UWB"
+LOGGER = logging.getLogger(__name__)
 
 
 async def async_setup_entry(
     hass: HomeAssistant,
     entry: ConfigEntry,
-    async_add_entities: AddEntitiesCallback,
+    async_add_entities: AddConfigEntryEntitiesCallback,
 ) -> None:
     entry_data = hass.data[DOMAIN][entry.entry_id]
     entities: dict[str, HealthEasyConfirmButtonSensor] = {}
@@ -41,6 +43,7 @@ async def async_setup_entry(
         entity = HealthEasyConfirmButtonSensor(entry_data, device)
         entities[normalized_address] = entity
         async_add_entities([entity])
+        LOGGER.info("Adding Confirm Button entity for %s.", normalized_address)
 
     device_registry = dr.async_get(hass)
     for registered_device in device_registry.devices.values():
@@ -112,6 +115,12 @@ class HealthEasyConfirmButtonSensor(SensorEntity):
         self._manufacturer = device["manufacturer"]
         self._model = device["model"]
         self._attr_unique_id = f"{self._address}_confirm_button"
+        self._attr_device_info = DeviceInfo(
+            identifiers={(DOMAIN, self._address)},
+            name=self._name,
+            manufacturer=self._manufacturer,
+            model=self._model,
+        )
 
     @property
     def native_value(self) -> str:
@@ -124,12 +133,3 @@ class HealthEasyConfirmButtonSensor(SensorEntity):
         if event is None:
             return {}
         return dict(event)
-
-    @property
-    def device_info(self) -> DeviceInfo:
-        return DeviceInfo(
-            identifiers={(DOMAIN, self._address)},
-            name=self._name,
-            manufacturer=self._manufacturer,
-            model=self._model,
-        )

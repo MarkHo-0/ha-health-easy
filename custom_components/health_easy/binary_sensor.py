@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import logging
 import re
 from typing import Any
 
@@ -10,21 +11,22 @@ from homeassistant.components.binary_sensor import (
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers import device_registry as dr
+from homeassistant.helpers.device_registry import DeviceInfo
 from homeassistant.helpers.dispatcher import async_dispatcher_connect
-from homeassistant.helpers.entity import DeviceInfo
-from homeassistant.helpers.entity_platform import AddEntitiesCallback
+from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 
 from .const import DOMAIN, SIGNAL_DEVICE_ADDED, SIGNAL_DEVICE_ONLINE
 
 
 MAC_PATTERN = re.compile(r"^(?:[0-9A-Fa-f]{2}:){5}[0-9A-Fa-f]{2}$")
 SUPPORTED_MODELS = {"FG2415LB", "ER307UWB"}
+LOGGER = logging.getLogger(__name__)
 
 
 async def async_setup_entry(
     hass: HomeAssistant,
     entry: ConfigEntry,
-    async_add_entities: AddEntitiesCallback,
+    async_add_entities: AddConfigEntryEntitiesCallback,
 ) -> None:
     entry_data = hass.data[DOMAIN][entry.entry_id]
     entities: dict[str, HealthEasyOnlineBinarySensor] = {}
@@ -45,6 +47,7 @@ async def async_setup_entry(
         entity = HealthEasyOnlineBinarySensor(entry_data, device)
         entities[address] = entity
         async_add_entities([entity])
+        LOGGER.info("Adding Online entity for %s (%s).", address, model)
 
     device_registry = dr.async_get(hass)
     for registered_device in device_registry.devices.values():
@@ -116,16 +119,13 @@ class HealthEasyOnlineBinarySensor(BinarySensorEntity):
         self._manufacturer = device["manufacturer"]
         self._model = device["model"]
         self._attr_unique_id = f"{self._address}_online"
-
-    @property
-    def is_on(self) -> bool:
-        return self._entry_data["online"].get(self._address, False)
-
-    @property
-    def device_info(self) -> DeviceInfo:
-        return DeviceInfo(
+        self._attr_device_info = DeviceInfo(
             identifiers={(DOMAIN, self._address)},
             name=self._name,
             manufacturer=self._manufacturer,
             model=self._model,
         )
+
+    @property
+    def is_on(self) -> bool:
+        return self._entry_data["online"].get(self._address, False)
