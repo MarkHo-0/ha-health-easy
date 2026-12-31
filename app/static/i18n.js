@@ -11,6 +11,7 @@
     device_already_registered: "error.device_already_registered",
     guest_user_cannot_be_bound: "error.guest_user_cannot_be_bound",
     home_assistant_people_unavailable: "error.home_assistant_people_unavailable",
+    invalid_device_name: "error.invalid_device_name",
     invalid_person_reference: "error.invalid_person_reference",
     invalid_mac_address: "error.invalid_mac_address",
     invalid_person_entity_id: "error.invalid_person_entity_id",

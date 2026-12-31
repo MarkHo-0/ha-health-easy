@@ -136,6 +136,16 @@ def save_registered_device(device):
             )
 
 
+def rename_registered_device(address, name):
+    with closing(connect_database()) as connection:
+        with connection:
+            cursor = connection.execute(
+                "UPDATE devices SET name = ? WHERE mac_address = ?",
+                (name, address.upper()),
+            )
+            return cursor.rowcount == 1
+
+
 def mark_device_registered_in_home_assistant(address):
     with closing(connect_database()) as connection:
         with connection:
@@ -393,13 +403,23 @@ def require_home_assistant_admin():
 
 
 def send_device_to_home_assistant(device):
-    call_home_assistant_webhook(
+    return call_home_assistant_webhook(
         {
             "mac_address": device["mac_address"],
             "model": device["model"],
             "name": device["name"],
             "manufacturer": device["manufacturer"],
             "kind": device["kind"],
+        }
+    )
+
+
+def send_device_name_to_home_assistant(device):
+    return call_home_assistant_webhook(
+        {
+            "action": "set_device_name",
+            "mac_address": device["mac_address"],
+            "name": device["name"],
         }
     )
 
@@ -415,28 +435,53 @@ person_manager.configure(app, connect_database, person_webhook_request)
 
 
 def sync_device_to_home_assistant(device):
-    send_device_to_home_assistant(device)
+    result = send_device_to_home_assistant(device)
     mark_device_registered_in_home_assistant(device["mac_address"])
     ble_manager.mark_device_registered_in_home_assistant(device["mac_address"])
+    return result
 
 
-def sync_home_assistant_devices_once():
+def sync_home_assistant_device_data_once():
     states = {
         device["address"]: device["status"]
         for device in ble_manager.status_snapshot()
     }
     for device in registered_devices():
+        if not device["home_assistant_registered"]:
+            continue
         address = device["mac_address"]
         try:
-            if device["home_assistant_registered"]:
-                send_device_to_home_assistant(device)
-            else:
-                sync_device_to_home_assistant(device)
+            sync_result = send_device_to_home_assistant(device)
+            home_assistant_name = (
+                sync_result.get("name") if isinstance(sync_result, dict) else None
+            )
+            if (
+                isinstance(home_assistant_name, str)
+                and 1 <= len(home_assistant_name.strip()) <= 80
+                and home_assistant_name.strip() != device["name"]
+            ):
+                normalized_name = home_assistant_name.strip()
+                if rename_registered_device(address, normalized_name):
+                    ble_manager.rename_device(address, normalized_name)
             send_device_online_status(address, states.get(address) == "connected")
         except HomeAssistantSyncError as error:
             LOGGER.info(
                 "Home Assistant is not ready to sync %s yet: %s",
                 address,
+                error,
+            )
+
+
+def sync_pending_home_assistant_devices_once():
+    for device in registered_devices():
+        if device["home_assistant_registered"]:
+            continue
+        try:
+            sync_device_to_home_assistant(device)
+        except HomeAssistantSyncError as error:
+            LOGGER.info(
+                "Home Assistant is not ready to register %s yet: %s",
+                device["mac_address"],
                 error,
             )
 
@@ -455,9 +500,9 @@ def home_assistant_sync_loop():
             else:
                 integration_announced = True
         try:
-            sync_home_assistant_devices_once()
+            sync_pending_home_assistant_devices_once()
         except sqlite3.Error:
-            LOGGER.exception("Could not read Home Assistant device syncs.")
+            LOGGER.exception("Could not read pending Home Assistant device syncs.")
         time.sleep(15)
 
 
@@ -594,6 +639,45 @@ def api_status():
             else {"active": False, "remaining_seconds": 0, "candidates": []}
         ),
     )
+
+
+@app.post("/api/home-assistant/sync")
+def api_sync_home_assistant_device_data():
+    if not os.environ.get("SUPERVISOR_TOKEN"):
+        return jsonify(synced=False)
+    try:
+        sync_home_assistant_device_data_once()
+    except sqlite3.Error:
+        LOGGER.exception("Could not sync Home Assistant device data.")
+        return jsonify(error="device_sync_failed"), 500
+    return jsonify(synced=True)
+
+
+@app.put("/api/devices/<address>/name")
+def api_rename_device(address):
+    device, _module = get_registered_device_view(address)
+    payload = request.get_json(silent=True)
+    name = payload.get("name") if isinstance(payload, dict) else None
+    if (
+        not isinstance(name, str)
+        or not (1 <= len(name.strip()) <= 80)
+    ):
+        return jsonify(error="invalid_device_name"), 400
+    normalized_name = name.strip()
+    if not rename_registered_device(device["mac_address"], normalized_name):
+        abort(404)
+    ble_manager.rename_device(device["mac_address"], normalized_name)
+    updated_device = get_registered_device(device["mac_address"])
+    if updated_device is not None and os.environ.get("SUPERVISOR_TOKEN"):
+        try:
+            send_device_name_to_home_assistant(updated_device)
+        except HomeAssistantSyncError as error:
+            LOGGER.warning(
+                "Device %s was renamed locally but Home Assistant sync failed: %s",
+                device["mac_address"],
+                error,
+            )
+    return jsonify(device=updated_device)
 
 
 @app.get("/api/readings")

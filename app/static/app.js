@@ -1,17 +1,50 @@
 const translate = window.HealthEasyI18n.translate;
-const stateLabels = Object.fromEntries(
-  [
-    "scanning",
-    "connecting",
-    "connected",
-    "disconnected",
-    "unsupported_gatt",
-    "unavailable",
-    "disabled",
-    "stopped",
-  ].map((state) => [state, translate(`device.state.${state}`)]),
-);
 let discoveryRequestPending = false;
+let selectedDeviceAddress = null;
+const devicesByAddress = new Map();
+const detailsDialog = document.querySelector("#device-details-dialog");
+document.querySelector("#edit-device-name").title =
+  translate("device.rename");
+document.querySelector("#close-device-details").title =
+  translate("common.close");
+
+function setHomeStatus(message, kind = "error") {
+  const status = document.querySelector("#home-status");
+  status.hidden = !message;
+  status.className = `database-state ${kind}`;
+  status.textContent = message || "";
+}
+
+function formatTimestamp(value) {
+  if (!value) {
+    return "—";
+  }
+  const timestamp = new Date(value);
+  if (Number.isNaN(timestamp.getTime())) {
+    return value;
+  }
+  return timestamp.toLocaleString(window.HealthEasyMessages.language);
+}
+
+function updateDeviceDetails(device) {
+  if (!device || !detailsDialog) {
+    return;
+  }
+  document.querySelector("#device-details-title").textContent = device.name;
+  document.querySelector("#device-detail-model").textContent = device.model;
+  document.querySelector("#device-detail-address").textContent = device.address;
+  document.querySelector("#device-detail-rssi").textContent =
+    device.rssi === null ? "—" : `${device.rssi} dBm`;
+  document.querySelector("#device-detail-added").textContent =
+    formatTimestamp(device.added_at);
+  document.querySelector("#device-detail-seen").textContent =
+    formatTimestamp(device.last_seen);
+  const renameInput = document.querySelector("#device-name-input");
+  if (!document.querySelector("#rename-device-form").hidden) {
+    return;
+  }
+  renameInput.value = device.name;
+}
 
 function updateIntegrationStatus(integration) {
   const notice = document.querySelector("#integration-status");
@@ -36,6 +69,13 @@ function updateIntegrationStatus(integration) {
 
 function updateDevices(devices) {
   const container = document.querySelector("#registered-devices");
+  devicesByAddress.clear();
+  for (const device of devices) {
+    devicesByAddress.set(device.address, device);
+  }
+  if (selectedDeviceAddress && detailsDialog.open) {
+    updateDeviceDetails(devicesByAddress.get(selectedDeviceAddress));
+  }
   container.replaceChildren();
   if (!devices.length) {
     const empty = document.createElement("p");
@@ -54,32 +94,18 @@ function updateDevices(devices) {
     card.className = "device-card";
     const heading = document.createElement("div");
     heading.className = "device-heading";
-    const name = document.createElement("h2");
+    const name = document.createElement("a");
+    name.className = "device-name-link";
+    name.href = `devices/${device.address}/measure`;
     name.textContent = device.name;
-    const state = document.createElement("span");
-    state.className = "device-state";
-    state.textContent = stateLabels[device.status] || device.status;
-    state.classList.toggle("connected", device.status === "connected");
-    state.classList.toggle(
-      "error",
-      ["disconnected", "unsupported_gatt", "unavailable"].includes(device.status),
-    );
-    state.title = device.error || "";
-    heading.append(name, state);
-
-    const details = document.createElement("p");
-    details.className = "device-address";
-    details.textContent = `${device.model} · ${device.address}`;
-    const sync = document.createElement("p");
-    sync.className = "device-sync-state";
-    sync.textContent = device.home_assistant_registered
-      ? translate("device.syncRegistered")
-      : translate("device.syncPending");
-    const measure = document.createElement("a");
-    measure.className = "action-button measure-link";
-    measure.href = `devices/${device.address}/measure`;
-    measure.textContent = translate("device.measure");
-    card.append(heading, details, sync, measure);
+    const info = document.createElement("button");
+    info.type = "button";
+    info.className = "icon-button device-info-button";
+    info.dataset.address = device.address;
+    info.setAttribute("aria-label", translate("device.showDetails", { name: device.name }));
+    info.innerHTML = "<span aria-hidden=\"true\">i</span>";
+    heading.append(name, info);
+    card.append(heading);
     container.append(card);
   }
 }
@@ -142,16 +168,15 @@ async function loadStatus() {
       throw new Error(`HTTP ${statusResponse.status}`);
     }
     const status = await statusResponse.json();
-    document.querySelector("#database-state").textContent =
-      translate("home.databaseConnected", { path: status.database_path });
+    setHomeStatus("");
     updateIntegrationStatus(status.integration);
     updateDevices(status.devices);
     updateDiscovery(status.discovery);
   } catch (error) {
-    document.querySelector("#database-state").textContent = translate(
+    setHomeStatus(translate(
       "home.statusLoadError",
       { message: window.HealthEasyI18n.errorMessage(error.message) },
-    );
+    ));
   }
 }
 
@@ -182,10 +207,10 @@ if (discoveryToggle) {
       const status = await response.json();
       await postJson(status.discovery.active ? "api/discovery/stop" : "api/discovery/start");
     } catch (error) {
-      document.querySelector("#database-state").textContent = translate(
+      setHomeStatus(translate(
         "home.discoveryError",
         { message: window.HealthEasyI18n.errorMessage(error.message) },
-      );
+      ));
     } finally {
       discoveryRequestPending = false;
       await loadStatus();
@@ -208,16 +233,18 @@ if (discoveryCandidates) {
         { address },
       );
       if (action === "confirm") {
-        document.querySelector("#database-state").textContent =
+        setHomeStatus(
           result.home_assistant_registered
             ? translate("home.deviceAdded")
-            : translate("home.devicePending");
+            : translate("home.devicePending"),
+          "success",
+        );
       }
     } catch (error) {
-      document.querySelector("#database-state").textContent = translate(
+      setHomeStatus(translate(
         "home.deviceActionError",
         { message: window.HealthEasyI18n.errorMessage(error.message) },
-      );
+      ));
     } finally {
       discoveryRequestPending = false;
       await loadStatus();
@@ -225,5 +252,82 @@ if (discoveryCandidates) {
   });
 }
 
-loadStatus();
+document.querySelector("#registered-devices").addEventListener("click", (event) => {
+  const info = event.target.closest(".device-info-button");
+  if (!info) {
+    return;
+  }
+  selectedDeviceAddress = info.dataset.address;
+  updateDeviceDetails(devicesByAddress.get(selectedDeviceAddress));
+  detailsDialog.showModal();
+});
+
+document.querySelector("#close-device-details").addEventListener("click", () => {
+  detailsDialog.close();
+});
+
+detailsDialog.addEventListener("click", (event) => {
+  if (event.target === detailsDialog) {
+    detailsDialog.close();
+  }
+});
+
+const renameForm = document.querySelector("#rename-device-form");
+document.querySelector("#edit-device-name").addEventListener("click", () => {
+  renameForm.hidden = false;
+  document.querySelector("#device-name-input").focus();
+});
+
+document.querySelector("#cancel-device-rename").addEventListener("click", () => {
+  renameForm.hidden = true;
+  renameForm.reset();
+  updateDeviceDetails(devicesByAddress.get(selectedDeviceAddress));
+});
+
+renameForm.addEventListener("submit", async (event) => {
+  event.preventDefault();
+  const submit = renameForm.querySelector('button[type="submit"]');
+  submit.disabled = true;
+  try {
+    const name = document.querySelector("#device-name-input").value.trim();
+    const response = await fetch(
+      `api/devices/${selectedDeviceAddress}/name`,
+      {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ name }),
+      },
+    );
+    const result = await response.json();
+    if (!response.ok) {
+      throw new Error(
+        window.HealthEasyI18n.errorMessage(
+          result.error || `HTTP ${response.status}`,
+        ),
+      );
+    }
+    renameForm.hidden = true;
+    await loadStatus();
+  } catch (error) {
+    setHomeStatus(translate("device.renameError", { message: error.message }));
+  } finally {
+    submit.disabled = false;
+  }
+});
+
+async function initialize() {
+  await loadStatus();
+  try {
+    const result = await postJson("api/home-assistant/sync");
+    if (result.synced) {
+      await loadStatus();
+    }
+  } catch (error) {
+    setHomeStatus(
+      translate("home.deviceSyncError", { message: error.message }),
+    );
+  }
+}
+
+initialize();
 window.setInterval(loadStatus, 2000);

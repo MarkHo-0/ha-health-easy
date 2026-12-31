@@ -421,6 +421,8 @@ class BLEServiceTests(unittest.TestCase):
 
         self.assertIn("AA:BB:CC:DD:EE:FF", self.manager._connecting)
         self.assertEqual(self.manager.status_snapshot()[0]["status"], "connecting")
+        self.assertEqual(self.manager.status_snapshot()[0]["rssi"], -40)
+        self.assertIsNotNone(self.manager.status_snapshot()[0]["last_seen"])
 
     def test_gatt_lifetime_emits_connected_and_disconnected_events(self):
         address = "AA:BB:CC:DD:EE:FF"

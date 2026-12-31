@@ -93,6 +93,14 @@ h1 {
   font-size: 13px;
 }
 
+.database-state.success {
+  color: var(--success-color);
+}
+
+.database-state.error {
+  color: var(--error-color);
+}
+
 .integration-status {
   margin: 20px 0 0;
   padding: 11px 13px;
@@ -300,6 +308,131 @@ h1 {
   font-size: 17px;
 }
 
+.device-name-link {
+  min-width: 0;
+  color: inherit;
+  font-size: 17px;
+  font-weight: 700;
+  overflow-wrap: anywhere;
+  text-decoration: none;
+}
+
+.icon-button {
+  display: inline-grid;
+  width: 30px;
+  height: 30px;
+  flex: 0 0 auto;
+  padding: 0;
+  place-items: center;
+  border: 1px solid var(--subtle-border-color);
+  border-radius: 50%;
+  background: var(--card-background-color);
+  color: var(--primary-color);
+  font: inherit;
+  cursor: pointer;
+}
+
+.icon-button svg {
+  width: 17px;
+  height: 17px;
+  fill: none;
+  stroke: currentColor;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  stroke-width: 1.8;
+}
+
+.device-info-button {
+  font-family: Georgia, serif;
+  font-size: 16px;
+  font-weight: 700;
+}
+
+.device-details-dialog {
+  width: min(calc(100% - 32px), 520px);
+  padding: 22px;
+  border: 1px solid var(--divider-color);
+  border-radius: 16px;
+  background: var(--card-background-color);
+  color: var(--primary-text-color);
+  box-shadow: var(--panel-shadow);
+}
+
+.device-details-dialog::backdrop {
+  background: #10172299;
+}
+
+.dialog-heading,
+.dialog-title-row,
+.rename-device-controls {
+  display: flex;
+  gap: 10px;
+  align-items: center;
+}
+
+.dialog-heading,
+.dialog-title-row {
+  justify-content: space-between;
+}
+
+.dialog-heading h2 {
+  margin: 0;
+  font-size: 20px;
+}
+
+.edit-device-name {
+  width: 28px;
+  height: 28px;
+}
+
+.rename-device-form {
+  margin-top: 18px;
+}
+
+.rename-device-form label {
+  display: block;
+  margin-bottom: 7px;
+  color: var(--secondary-text-color);
+  font-size: 12px;
+}
+
+.rename-device-controls input {
+  min-width: 0;
+  flex: 1;
+  padding: 9px 10px;
+  border: 1px solid var(--subtle-border-color);
+  border-radius: 8px;
+  background: var(--secondary-background-color);
+  color: inherit;
+  font: inherit;
+}
+
+.device-detail-list {
+  display: grid;
+  gap: 0;
+  margin: 18px 0 0;
+}
+
+.device-detail-list div {
+  display: grid;
+  grid-template-columns: 120px minmax(0, 1fr);
+  gap: 12px;
+  padding: 11px 0;
+  border-top: 1px solid var(--divider-color);
+}
+
+.device-detail-list dt {
+  color: var(--secondary-text-color);
+  font-size: 12px;
+}
+
+.device-detail-list dd {
+  min-width: 0;
+  margin: 0;
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+
 .device-state {
   flex: 0 0 auto;
   padding: 5px 8px;
@@ -367,6 +500,7 @@ code {
 
 .action-button:focus-visible,
 .secondary-button:focus-visible,
+.icon-button:focus-visible,
 .confirm-button:focus-visible,
 a:focus-visible,
 select:focus-visible {
@@ -390,5 +524,19 @@ select:focus-visible {
 
   .candidate-actions button {
     flex: 1;
+  }
+
+  .dialog-title-row {
+    min-width: 0;
+  }
+
+  .rename-device-controls {
+    align-items: stretch;
+    flex-direction: column;
+  }
+
+  .device-detail-list div {
+    grid-template-columns: 1fr;
+    gap: 4px;
   }
 }

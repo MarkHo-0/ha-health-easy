@@ -16,7 +16,7 @@
       <h1 data-i18n="home.title">Health</h1>
       <p class="intro" data-i18n="home.intro">iComon / Welland BLE measurements</p>
       <p class="integration-status" id="integration-status" aria-live="polite" hidden></p>
-      <p class="database-state" id="database-state" data-i18n="home.databaseConnecting">Connecting to database…</p>
+      <p class="database-state" id="home-status" aria-live="polite" hidden></p>
       {% if ha_is_admin %}
         <section class="discovery-card" aria-live="polite">
           <div class="device-heading">
@@ -37,6 +37,32 @@
         aria-live="polite"
       ></section>
       <p class="note" data-i18n="home.note">Select an added device to measure. The scale shows live weight first, then waits for body composition and electrode values. The ruler can collect multiple readings before confirmation. Set up the Health Easy integration once in Home Assistant; added devices will then be registered automatically.</p>
+      <dialog class="device-details-dialog" id="device-details-dialog">
+        <div class="dialog-heading">
+          <div class="dialog-title-row">
+            <h2 id="device-details-title"></h2>
+            <button class="icon-button edit-device-name" id="edit-device-name" type="button" aria-label="Rename device" title="Rename device" data-i18n-aria-label="device.rename">
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m4 16.5 11-11 3.5 3.5-11 11H4v-3.5Zm12-12 1.2-1.2a1.4 1.4 0 0 1 2 0l1.5 1.5a1.4 1.4 0 0 1 0 2L19.5 8M4 20h16"/></svg>
+            </button>
+          </div>
+          <button class="icon-button" id="close-device-details" type="button" aria-label="Close" title="Close" data-i18n-aria-label="common.close">×</button>
+        </div>
+        <form class="rename-device-form" id="rename-device-form" hidden>
+          <label for="device-name-input" data-i18n="device.name">Name</label>
+          <div class="rename-device-controls">
+            <input id="device-name-input" maxlength="80" required>
+            <button class="action-button" type="submit" data-i18n="common.save">Save</button>
+            <button class="secondary-button" id="cancel-device-rename" type="button" data-i18n="common.cancel">Cancel</button>
+          </div>
+        </form>
+        <dl class="device-detail-list">
+          <div><dt data-i18n="device.model">Model</dt><dd id="device-detail-model"></dd></div>
+          <div><dt data-i18n="device.macAddress">MAC address</dt><dd id="device-detail-address"></dd></div>
+          <div><dt data-i18n="device.signal">Signal strength</dt><dd id="device-detail-rssi"></dd></div>
+          <div><dt data-i18n="device.addedAt">Added</dt><dd id="device-detail-added"></dd></div>
+          <div><dt data-i18n="device.lastCommunication">Last communication</dt><dd id="device-detail-seen"></dd></div>
+        </dl>
+      </dialog>
     </main>
     <script src="static/i18n/{{ app_language }}.js"></script>
     <script src="static/i18n.js"></script>

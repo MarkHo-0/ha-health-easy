@@ -84,11 +84,13 @@ class BLEManager:
             "name": device["name"],
             "model": device["model"],
             "kind": device["kind"],
+            "added_at": device.get("added_at"),
             "home_assistant_registered": bool(
                 device.get("home_assistant_registered", False)
             ),
             "status": "scanning",
             "last_seen": None,
+            "rssi": None,
             "error": None,
         }
 
@@ -120,6 +122,16 @@ class BLEManager:
                 known["home_assistant_registered"] = True
             if state is not None:
                 state["home_assistant_registered"] = True
+
+    def rename_device(self, address: str, name: str) -> None:
+        normalized = address.upper()
+        with self._state_lock:
+            known = self._known_devices.get(normalized)
+            state = self._states.get(normalized)
+            if known is not None:
+                known["name"] = name
+            if state is not None:
+                state["name"] = name
 
     def start(self) -> None:
         if os.environ.get("BLE_ENABLED", "true").lower() not in ("1", "true", "yes"):
@@ -339,6 +351,7 @@ class BLEManager:
         with self._state_lock:
             state = self._states[address]
             state["last_seen"] = datetime.now(timezone.utc).isoformat()
+            state["rssi"] = getattr(advertisement, "rssi", None)
             state["address"] = address
         if address in self._connecting:
             return
@@ -439,6 +452,10 @@ class BLEManager:
         data: bytes,
         client: BleakClient | None = None,
     ) -> None:
+        with self._state_lock:
+            state = self._states.get(address)
+            if state is not None:
+                state["last_seen"] = datetime.now(timezone.utc).isoformat()
         module = DEVICE_MODULES.get(device_identifier)
         if module is None:
             module = DEVICE_MODULES_BY_KIND.get(device_identifier)

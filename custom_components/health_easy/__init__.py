@@ -125,6 +125,46 @@ async def async_handle_device(
         )
 
     address = payload.get("mac_address")
+    if payload.get("action") == "set_device_name":
+        name = payload.get("name")
+        if (
+            not isinstance(address, str)
+            or not MAC_PATTERN.fullmatch(address)
+            or not isinstance(name, str)
+            or not (1 <= len(name.strip()) <= 80)
+        ):
+            return Response(status=400)
+        normalized_address = address.upper()
+        device_registry = dr.async_get(hass)
+        registered_device = device_registry.async_get_device(
+            {(DOMAIN, normalized_address)}
+        )
+        if (
+            registered_device is None
+            or entry_id not in registered_device.config_entries
+        ):
+            return Response(status=404)
+        normalized_name = name.strip()
+        device_registry.async_update_device(
+            registered_device.id, name_by_user=normalized_name
+        )
+        async_dispatcher_send(
+            hass,
+            SIGNAL_DEVICE_ADDED,
+            {
+                "mac_address": normalized_address,
+                "name": normalized_name,
+                "manufacturer": registered_device.manufacturer
+                or "Health Easy",
+                "model": registered_device.model,
+            },
+        )
+        return Response(
+            text=json.dumps(
+                {"result": "ok", "name": normalized_name}
+            ),
+            content_type="application/json",
+        )
     if payload.get("action") == "set_online":
         online = payload.get("online")
         if (
@@ -220,7 +260,7 @@ async def async_handle_device(
         return Response(status=400)
 
     device_registry = dr.async_get(hass)
-    device_registry.async_get_or_create(
+    registered_device = device_registry.async_get_or_create(
         config_entry_id=entry_id,
         identifiers={(DOMAIN, address.upper())},
         name=name,
@@ -228,18 +268,19 @@ async def async_handle_device(
         model=model,
     )
     normalized_address = address.upper()
+    effective_name = registered_device.name_by_user or name
     hass.data[DOMAIN][entry_id]["online"].setdefault(normalized_address, False)
     async_dispatcher_send(
         hass,
         SIGNAL_DEVICE_ADDED,
         {
             "mac_address": normalized_address,
-            "name": name,
+            "name": effective_name,
             "manufacturer": manufacturer,
             "model": model,
         },
     )
     return Response(
-        text=json.dumps({"result": "ok"}),
+        text=json.dumps({"result": "ok", "name": effective_name}),
         content_type="application/json",
     )

@@ -36,6 +36,83 @@ class AppTests(unittest.TestCase):
         self.assertIn(b'src="static/app.js"', response.data)
         self.assertNotIn(b"language-select", response.data)
         self.assertIn(b'id="registered-devices"', response.data)
+        self.assertIn(b'id="device-details-dialog"', response.data)
+        self.assertNotIn(b"Connecting to database", response.data)
+        self.assertNotIn(b"home.databaseConnected", response.data)
+
+    def test_device_name_can_be_renamed_from_shared_details_popup(self):
+        address = "AA:BB:CC:DD:EE:FF"
+        with tempfile.TemporaryDirectory() as directory:
+            with patch.object(
+                main, "DB_PATH", str(Path(directory) / "health_easy.sqlite3")
+            ):
+                main.initialize_database()
+                main.save_registered_device(
+                    {
+                        "mac_address": address,
+                        "model": "ER307UWB",
+                        "name": "ER307UWB",
+                        "manufacturer": "WELLAND",
+                        "kind": "ruler",
+                        "added_at": "2026-12-31T15:00:00+00:00",
+                    }
+                )
+                main.ble_manager.register_device(
+                    {
+                        "mac_address": address,
+                        "model": "ER307UWB",
+                        "name": "ER307UWB",
+                        "manufacturer": "WELLAND",
+                        "kind": "ruler",
+                    }
+                )
+
+                response = self.client.put(
+                    f"/api/devices/{address}/name",
+                    json={"name": "Bedroom ruler"},
+                )
+                invalid = self.client.put(
+                    f"/api/devices/{address}/name",
+                    json={"name": "   "},
+                )
+                saved = main.get_registered_device(address)
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(invalid.status_code, 400)
+        self.assertEqual(invalid.json["error"], "invalid_device_name")
+        self.assertEqual(response.json["device"]["name"], "Bedroom ruler")
+        self.assertEqual(saved["name"], "Bedroom ruler")
+        state = next(
+            item
+            for item in main.ble_manager.status_snapshot()
+            if item["address"] == address
+        )
+        self.assertEqual(state["name"], "Bedroom ruler")
+
+    def test_device_name_syncs_from_app_to_home_assistant(self):
+        device = {
+            "mac_address": "AA:BB:CC:DD:EE:FF",
+            "model": "ER307UWB",
+            "name": "Bedroom ruler",
+            "manufacturer": "WELLAND",
+            "kind": "ruler",
+        }
+        with (
+            patch.dict(os.environ, {"SUPERVISOR_TOKEN": "test-token"}),
+            patch.object(main, "get_registered_device", side_effect=[device, device]),
+            patch.object(main, "rename_registered_device", return_value=True),
+            patch.object(main.ble_manager, "rename_device"),
+            patch.object(
+                main, "send_device_name_to_home_assistant"
+            ) as send_name,
+        ):
+            response = self.client.put(
+                f"/api/devices/{device['mac_address']}/name",
+                json={"name": "Bedroom ruler"},
+            )
+
+        self.assertEqual(response.status_code, 200)
+        send_name.assert_called_once_with(device)
 
     def test_dockerfile_copies_all_runtime_python_modules(self):
         dockerfile = (Path(__file__).parents[1] / "Dockerfile").read_text(
@@ -775,7 +852,7 @@ class AppTests(unittest.TestCase):
             }
         )
 
-    def test_home_assistant_sync_replays_registered_device_and_online_state(self):
+    def test_home_assistant_sync_on_frontend_open_replays_device_data(self):
         device = {
             "mac_address": "AA:BB:CC:DD:EE:FF",
             "model": "ER307UWB",
@@ -799,10 +876,72 @@ class AppTests(unittest.TestCase):
             patch.object(main, "send_device_to_home_assistant") as send_device,
             patch.object(main, "send_device_online_status") as send_status,
         ):
-            main.sync_home_assistant_devices_once()
+            main.sync_home_assistant_device_data_once()
 
         send_device.assert_called_once_with(device)
         send_status.assert_called_once_with(device["mac_address"], True)
+
+    def test_home_assistant_sync_accepts_user_name_from_device_registry(self):
+        device = {
+            "mac_address": "AA:BB:CC:DD:EE:FF",
+            "model": "ER307UWB",
+            "name": "Old ruler name",
+            "manufacturer": "WELLAND",
+            "kind": "ruler",
+            "home_assistant_registered": True,
+        }
+        with (
+            patch.object(main, "registered_devices", return_value=[device]),
+            patch.object(main.ble_manager, "status_snapshot", return_value=[]),
+            patch.object(
+                main,
+                "send_device_to_home_assistant",
+                return_value={"result": "ok", "name": "Kitchen ruler"},
+            ),
+            patch.object(
+                main, "rename_registered_device", return_value=True
+            ) as rename,
+            patch.object(main.ble_manager, "rename_device") as rename_memory,
+            patch.object(main, "send_device_online_status"),
+        ):
+            main.sync_home_assistant_device_data_once()
+
+        rename.assert_called_once_with(device["mac_address"], "Kitchen ruler")
+        rename_memory.assert_called_once_with(
+            device["mac_address"], "Kitchen ruler"
+        )
+
+    def test_frontend_open_sync_endpoint_refreshes_home_assistant_data_once(self):
+        with (
+            patch.dict(os.environ, {"SUPERVISOR_TOKEN": "test-token"}),
+            patch.object(
+                main, "sync_home_assistant_device_data_once"
+            ) as sync_data,
+        ):
+            response = self.client.post("/api/home-assistant/sync")
+
+        self.assertEqual(response.status_code, 200)
+        self.assertTrue(response.json["synced"])
+        sync_data.assert_called_once_with()
+
+    def test_pending_registration_sync_does_not_poll_registered_devices(self):
+        pending = {
+            "mac_address": "AA:BB:CC:DD:EE:01",
+            "home_assistant_registered": False,
+        }
+        registered = {
+            "mac_address": "AA:BB:CC:DD:EE:02",
+            "home_assistant_registered": True,
+        }
+        with (
+            patch.object(
+                main, "registered_devices", return_value=[pending, registered]
+            ),
+            patch.object(main, "sync_device_to_home_assistant") as sync_device,
+        ):
+            main.sync_pending_home_assistant_devices_once()
+
+        sync_device.assert_called_once_with(pending)
 
     def test_webhook_accepts_wrapped_response(self):
         response = Mock()
