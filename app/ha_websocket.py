@@ -48,6 +48,7 @@ class HomeAssistantWebSocketClient:
         self._socket: websocket.WebSocket | None = None
         self._request_id = 0
         self._expected_webhook_id: str | None = None
+        self._active_webhook_id: str | None = None
         self._running = False
         self._connected = False
         self._thread: threading.Thread | None = None
@@ -60,6 +61,8 @@ class HomeAssistantWebSocketClient:
     def set_expected_webhook_id(self, webhook_id: str) -> None:
         with self._condition:
             self._expected_webhook_id = webhook_id
+            if self._active_webhook_id is None:
+                self._active_webhook_id = webhook_id
 
     def set_status_callback(self, callback: StatusCallback) -> None:
         with self._condition:
@@ -178,6 +181,13 @@ class HomeAssistantWebSocketClient:
                 )
                 self._close_socket()
                 self._set_connected(False)
+                self._fail_pending_calls(
+                    error
+                    if isinstance(error, HomeAssistantWebSocketError)
+                    else HomeAssistantWebSocketError(
+                        "Home Assistant WebSocket connection failed."
+                    )
+                )
                 with self._condition:
                     if not self._running:
                         return
@@ -222,23 +232,52 @@ class HomeAssistantWebSocketClient:
 
     def _verify_expected_webhook(self, socket: websocket.WebSocket) -> None:
         with self._condition:
-            webhook_id = self._expected_webhook_id
-        if webhook_id is None:
+            expected_id = self._expected_webhook_id
+        if expected_id is None:
             return
         request = _PendingRequest(command={"type": "webhook/list"})
         webhooks = self._send_and_wait(socket, request)
-        if (
-            not isinstance(webhooks, list)
-            or not any(
-                isinstance(webhook, dict)
-                and webhook.get("webhook_id") == webhook_id
-                and webhook.get("domain") == "health_easy"
-                for webhook in webhooks
+        if not isinstance(webhooks, list):
+            raise HomeAssistantWebSocketError(
+                "Home Assistant returned an invalid webhook list."
             )
-        ):
+        health_easy_webhooks = [
+            webhook["webhook_id"]
+            for webhook in webhooks
+            if (
+                isinstance(webhook, dict)
+                and webhook.get("domain") == "health_easy"
+                and isinstance(webhook.get("webhook_id"), str)
+                and webhook["webhook_id"]
+            )
+        ]
+        if expected_id in health_easy_webhooks:
+            active_id = expected_id
+        elif health_easy_webhooks:
+            active_id = health_easy_webhooks[0]
+            LOGGER.info(
+                "Using active Health Easy webhook registered in Home Assistant "
+                "after Supervisor token change."
+            )
+        else:
             raise HomeAssistantWebSocketError(
                 "Health Easy webhook is not registered in Home Assistant."
             )
+        with self._condition:
+            self._active_webhook_id = active_id
+
+    def _fail_pending_calls(
+        self, error: HomeAssistantWebSocketError
+    ) -> None:
+        with self._condition:
+            remaining: deque[_PendingRequest] = deque()
+            for pending in self._requests:
+                if pending.key is not None:
+                    remaining.append(pending)
+                elif not pending.cancelled:
+                    pending.error = error
+                    pending.done.set()
+            self._requests = remaining
 
     def _notify_connected(self) -> None:
         with self._condition:
@@ -300,6 +339,11 @@ class HomeAssistantWebSocketClient:
             self._request_id += 1
             request_id = self._request_id
             command = {**request.command, "id": request_id}
+            if (
+                command.get("type") == "webhook/handle"
+                and self._active_webhook_id is not None
+            ):
+                command["webhook_id"] = self._active_webhook_id
             sent_version = request.version
         socket.settimeout(self._command_timeout)
         socket.send(json.dumps(command, separators=(",", ":")))

@@ -371,8 +371,16 @@ def home_assistant_language():
 
 @app.context_processor
 def inject_home_assistant_language():
+    with _HOME_ASSISTANT_REFERENCE_LOCK:
+        cached_language = _HOME_ASSISTANT_LANGUAGE
+    if cached_language is not None:
+        language = cached_language
+    elif home_assistant_websocket.connected:
+        language = home_assistant_language()
+    else:
+        language = "en"
     return {
-        "app_language": home_assistant_language(),
+        "app_language": language,
         "ha_is_admin": home_assistant_is_admin(),
         "length_unit": configured_length_unit(),
         "weight_unit": configured_weight_unit(),

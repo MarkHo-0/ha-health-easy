@@ -27,7 +27,8 @@ class HealthEasyConfigFlow(ConfigFlow, domain=DOMAIN):
 
         await self.async_set_unique_id(DOMAIN)
         self._abort_if_unique_id_configured(
-            updates={CONF_WEBHOOK_ID: webhook_id}
+            updates={CONF_WEBHOOK_ID: webhook_id},
+            reload_on_update=True,
         )
         self._webhook_id = webhook_id
         self.context["title_placeholders"] = {"name": "Health Easy"}

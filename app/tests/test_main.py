@@ -164,13 +164,27 @@ class AppTests(unittest.TestCase):
         self.assertIn("weight_unit: list(kg|香港斤|中國斤)", config)
 
     def test_app_uses_home_assistant_language(self):
-        with patch.object(main, "home_assistant_language", return_value="zh-Hant"):
+        with (
+            patch.object(main.home_assistant_websocket, "_connected", True),
+            patch.object(main, "home_assistant_language", return_value="zh-Hant"),
+        ):
             response = self.client.get("/")
 
         self.assertEqual(response.status_code, 200)
         self.assertIn('<html lang="zh-Hant">'.encode("utf-8"), response.data)
         self.assertIn(b"static/i18n/zh-Hant.js", response.data)
         self.assertNotIn(b"static/i18n/en.js", response.data)
+
+    def test_homepage_does_not_block_when_websocket_is_disconnected(self):
+        with (
+            patch.object(main.home_assistant_websocket, "_connected", False),
+            patch.object(main, "home_assistant_language") as get_language,
+        ):
+            response = self.client.get("/")
+
+        self.assertEqual(response.status_code, 200)
+        self.assertIn(b'<html lang="en">', response.data)
+        get_language.assert_not_called()
 
     def test_only_admins_see_device_discovery_controls(self):
         supervisor = {"REMOTE_ADDR": "172.30.32.2"}

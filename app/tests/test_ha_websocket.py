@@ -187,6 +187,87 @@ class HomeAssistantWebSocketTests(unittest.TestCase):
         ):
             client._verify_expected_webhook(FakeSocket())
 
+    def test_adopts_registered_health_easy_webhook_after_token_rotation(self):
+        client = HomeAssistantWebSocketClient()
+        expected_id = "a" * 64
+        registered_id = "b" * 64
+        client.set_expected_webhook_id(expected_id)
+
+        class FakeSocket:
+            def __init__(self):
+                self.sent = []
+                self.responses = [
+                    json.dumps(
+                        {
+                            "id": 1,
+                            "type": "result",
+                            "success": True,
+                            "result": [
+                                {
+                                    "webhook_id": registered_id,
+                                    "domain": "health_easy",
+                                }
+                            ],
+                        }
+                    ),
+                    json.dumps(
+                        {
+                            "id": 2,
+                            "type": "result",
+                            "success": True,
+                            "result": {
+                                "status": 200,
+                                "body": '{"result":"ok"}',
+                            },
+                        }
+                    ),
+                ]
+
+            def send(self, message):
+                self.sent.append(json.loads(message))
+
+            def settimeout(self, _timeout):
+                return None
+
+            def recv(self):
+                return self.responses.pop(0)
+
+        socket = FakeSocket()
+        client._verify_expected_webhook(socket)
+        self.assertEqual(client._active_webhook_id, registered_id)
+
+        from ha_websocket import _PendingRequest
+
+        request = _PendingRequest(
+            command=client._webhook_command(
+                expected_id, {"action": "get_language"}
+            )
+        )
+        client._send_and_wait(socket, request)
+        self.assertEqual(socket.sent[1]["webhook_id"], registered_id)
+
+    def test_fail_pending_calls_wakes_sync_waiters_and_keeps_queued(self):
+        from ha_websocket import _PendingRequest
+
+        client = HomeAssistantWebSocketClient()
+        sync_req = _PendingRequest(
+            command={"type": "webhook/handle", "webhook_id": "a" * 64}
+        )
+        queued_req = _PendingRequest(
+            command={"type": "webhook/handle", "webhook_id": "a" * 64},
+            key="online:AA:BB:CC:DD:EE:FF",
+        )
+        client._requests.append(sync_req)
+        client._requests.append(queued_req)
+
+        error = HomeAssistantWebSocketError("not registered")
+        client._fail_pending_calls(error)
+
+        self.assertTrue(sync_req.done.is_set())
+        self.assertIs(sync_req.error, error)
+        self.assertFalse(queued_req.done.is_set())
+        self.assertEqual(list(client._requests), [queued_req])
+
 
 if __name__ == "__main__":
     unittest.main()
