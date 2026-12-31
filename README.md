@@ -1,6 +1,16 @@
 # Health Easy
 
-Health Easy is a fully local, multi-user health-device manager for Home Assistant. Add multiple devices and use their dedicated measurement pages without flooding Home Assistant with measurement sensors.
+Health Easy is a local health-device manager for Home Assistant. It combines a lightweight Home Assistant integration with a full-featured Web App: the integration tracks whether registered devices are online, while the App handles Bluetooth discovery, device connections, measurement workflows, local history, and Person binding.
+
+The App is designed for shared households. Administrators register supported devices, and every Home Assistant user can use them through dedicated scale and tape-measure pages. Measurements stay organized in Health Easy instead of creating a separate sensor for every value in Home Assistant.
+
+## Why use the Health Easy App
+
+- Discover and connect supported Bluetooth LE devices from one place.
+- View live measurement progress and device-specific result pages.
+- Save scale and tape-measure history without sending measurement data to an external service.
+- Link scale user IDs to Home Assistant Persons for multi-user attribution.
+- Keep Home Assistant's entity list focused by exposing only one `Online` binary sensor per registered device.
 
 ## Supported devices
 
@@ -28,9 +38,5 @@ Home Assistant creates a one-time persistent notification with these steps after
 - All users can use registered devices and view their measurement pages.
 - Scale user IDs can be linked to Home Assistant Persons. Scale and tape measurements are managed in Health Easy, not as individual Home Assistant entities.
 - Home Assistant creates one `Online` connectivity binary sensor for each registered device.
-
-## Local data and languages
-
-Health Easy processes BLE data locally and stores its database in the App's persistent storage. The interface follows Home Assistant's language and supports English and Traditional Chinese.
 
 For development, tests, architecture, and data details, see the [developer guide](DEVELOPMENT.md).
