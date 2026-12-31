@@ -1,6 +1,6 @@
 # Health Easy
 
-Health Easy is a fully local, multi-user health-device manager for Home Assistant. Add multiple devices and use their dedicated measurement pages without flooding Home Assistant with measurement sensors. This is the first test release, version `0.1.0`.
+Health Easy is a fully local, multi-user health-device manager for Home Assistant. Add multiple devices and use their dedicated measurement pages without flooding Home Assistant with measurement sensors. Current test release: `0.1.1`.
 
 ## Supported devices
 
