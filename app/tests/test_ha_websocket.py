@@ -24,6 +24,19 @@ class HomeAssistantWebSocketTests(unittest.TestCase):
                             "id": 1,
                             "type": "result",
                             "success": True,
+                            "result": [
+                                {
+                                    "webhook_id": "a" * 64,
+                                    "domain": "health_easy",
+                                }
+                            ],
+                        }
+                    ),
+                    json.dumps(
+                        {
+                            "id": 2,
+                            "type": "result",
+                            "success": True,
                             "result": {
                                 "body": '{"result":"ok"}',
                                 "status": 200,
@@ -67,7 +80,8 @@ class HomeAssistantWebSocketTests(unittest.TestCase):
         )
         self.assertEqual(socket.sent[0]["type"], "auth")
         self.assertEqual(socket.sent[0]["access_token"], "test-token")
-        command = socket.sent[1]
+        self.assertEqual(socket.sent[1]["type"], "webhook/list")
+        command = socket.sent[2]
         self.assertEqual(command["type"], "webhook/handle")
         self.assertEqual(command["webhook_id"], "a" * 64)
         self.assertEqual(
@@ -142,6 +156,36 @@ class HomeAssistantWebSocketTests(unittest.TestCase):
                 4,
                 webhook=True,
             )
+
+    def test_expected_webhook_must_be_registered(self):
+        client = HomeAssistantWebSocketClient()
+        client.set_expected_webhook_id("a" * 64)
+
+        class FakeSocket:
+            @staticmethod
+            def recv():
+                return json.dumps(
+                    {
+                        "id": 1,
+                        "type": "result",
+                        "success": True,
+                        "result": [],
+                    }
+                )
+
+            @staticmethod
+            def send(_message):
+                return None
+
+            @staticmethod
+            def settimeout(_timeout):
+                return None
+
+        with self.assertRaisesRegex(
+            HomeAssistantWebSocketError,
+            "not registered",
+        ):
+            client._verify_expected_webhook(FakeSocket())
 
 
 if __name__ == "__main__":

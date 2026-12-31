@@ -4,7 +4,6 @@ import json
 import logging
 import os
 import threading
-import time
 from collections import deque
 from dataclasses import dataclass, field
 from typing import Any, Callable
@@ -27,7 +26,7 @@ class _PendingRequest:
     done: threading.Event = field(default_factory=threading.Event)
     key: str | None = None
     version: int = 0
-    result: str | None = None
+    result: Any = None
     error: HomeAssistantWebSocketError | None = None
     cancelled: bool = False
 
@@ -48,6 +47,7 @@ class HomeAssistantWebSocketClient:
         self._connected_callback: Callable[[], None] | None = None
         self._socket: websocket.WebSocket | None = None
         self._request_id = 0
+        self._expected_webhook_id: str | None = None
         self._running = False
         self._connected = False
         self._thread: threading.Thread | None = None
@@ -56,6 +56,10 @@ class HomeAssistantWebSocketClient:
     def connected(self) -> bool:
         with self._condition:
             return self._connected
+
+    def set_expected_webhook_id(self, webhook_id: str) -> None:
+        with self._condition:
+            self._expected_webhook_id = webhook_id
 
     def set_status_callback(self, callback: StatusCallback) -> None:
         with self._condition:
@@ -90,6 +94,7 @@ class HomeAssistantWebSocketClient:
         self._close_socket()
 
     def call_webhook(self, webhook_id: str, payload: dict[str, Any]) -> str:
+        self.set_expected_webhook_id(webhook_id)
         request = _PendingRequest(
             command=self._webhook_command(webhook_id, payload)
         )
@@ -109,6 +114,10 @@ class HomeAssistantWebSocketClient:
             raise HomeAssistantWebSocketError(
                 "Home Assistant WebSocket command returned no response."
             )
+        if not isinstance(request.result, str):
+            raise HomeAssistantWebSocketError(
+                "Home Assistant webhook command returned no text."
+            )
         return request.result
 
     def enqueue_webhook(
@@ -117,6 +126,7 @@ class HomeAssistantWebSocketClient:
         webhook_id: str,
         payload: dict[str, Any],
     ) -> None:
+        self.set_expected_webhook_id(webhook_id)
         self.start()
         with self._condition:
             existing = self._coalesced.get(key)
@@ -152,8 +162,9 @@ class HomeAssistantWebSocketClient:
                     return
             try:
                 socket = self._connect()
-                self._set_connected(True)
                 self._subscribe_events(socket)
+                self._verify_expected_webhook(socket)
+                self._set_connected(True)
                 self._notify_connected()
                 self._drive(socket)
             except (
@@ -208,6 +219,26 @@ class HomeAssistantWebSocketClient:
                 }
             )
             self._send_and_wait(socket, request)
+
+    def _verify_expected_webhook(self, socket: websocket.WebSocket) -> None:
+        with self._condition:
+            webhook_id = self._expected_webhook_id
+        if webhook_id is None:
+            return
+        request = _PendingRequest(command={"type": "webhook/list"})
+        webhooks = self._send_and_wait(socket, request)
+        if (
+            not isinstance(webhooks, list)
+            or not any(
+                isinstance(webhook, dict)
+                and webhook.get("webhook_id") == webhook_id
+                and webhook.get("domain") == "health_easy"
+                for webhook in webhooks
+            )
+        ):
+            raise HomeAssistantWebSocketError(
+                "Health Easy webhook is not registered in Home Assistant."
+            )
 
     def _notify_connected(self) -> None:
         with self._condition:
@@ -264,7 +295,7 @@ class HomeAssistantWebSocketClient:
         self,
         socket: websocket.WebSocket,
         request: _PendingRequest,
-    ) -> None:
+    ) -> Any:
         with self._condition:
             self._request_id += 1
             request_id = self._request_id
@@ -282,11 +313,12 @@ class HomeAssistantWebSocketClient:
                 if request.version != sent_version:
                     self._requests.appendleft(request)
                     self._condition.notify()
-                    return
+                    return None
                 if self._coalesced.get(request.key) is request:
                     self._coalesced.pop(request.key, None)
         request.result = result
         request.done.set()
+        return result
 
     def _wait_for_response(
         self,
@@ -294,7 +326,7 @@ class HomeAssistantWebSocketClient:
         request_id: int,
         *,
         webhook: bool,
-    ) -> str:
+    ) -> Any:
         while True:
             message = self._receive_json(socket)
             if message.get("id") != request_id:
@@ -307,7 +339,7 @@ class HomeAssistantWebSocketClient:
                 )
             result = message.get("result")
             if not webhook:
-                return ""
+                return result
             if not isinstance(result, dict):
                 raise HomeAssistantWebSocketError(
                     "Home Assistant WebSocket command returned an invalid result."

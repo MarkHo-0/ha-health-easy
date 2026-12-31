@@ -942,6 +942,9 @@ if __name__ == "__main__":
     initialize_database()
     ble_manager.load_registered_devices(registered_devices())
     if os.environ.get("SUPERVISOR_TOKEN"):
+        home_assistant_websocket.set_expected_webhook_id(
+            home_assistant_webhook_id()
+        )
         home_assistant_websocket.start()
         ha_status_listener.start()
         ha_button_listener.start()
