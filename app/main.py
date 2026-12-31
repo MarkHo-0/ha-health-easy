@@ -420,6 +420,27 @@ def sync_device_to_home_assistant(device):
     ble_manager.mark_device_registered_in_home_assistant(device["mac_address"])
 
 
+def sync_home_assistant_devices_once():
+    states = {
+        device["address"]: device["status"]
+        for device in ble_manager.status_snapshot()
+    }
+    for device in registered_devices():
+        address = device["mac_address"]
+        try:
+            if device["home_assistant_registered"]:
+                send_device_to_home_assistant(device)
+            else:
+                sync_device_to_home_assistant(device)
+            send_device_online_status(address, states.get(address) == "connected")
+        except HomeAssistantSyncError as error:
+            LOGGER.info(
+                "Home Assistant is not ready to sync %s yet: %s",
+                address,
+                error,
+            )
+
+
 def home_assistant_sync_loop():
     integration_announced = False
     while True:
@@ -434,19 +455,9 @@ def home_assistant_sync_loop():
             else:
                 integration_announced = True
         try:
-            for device in registered_devices():
-                if device["home_assistant_registered"]:
-                    continue
-                try:
-                    sync_device_to_home_assistant(device)
-                except HomeAssistantSyncError as error:
-                    LOGGER.info(
-                        "Home Assistant is not ready to register %s yet: %s",
-                        device["mac_address"],
-                        error,
-                    )
+            sync_home_assistant_devices_once()
         except sqlite3.Error:
-            LOGGER.exception("Could not read pending Home Assistant device syncs.")
+            LOGGER.exception("Could not read Home Assistant device syncs.")
         time.sleep(15)
 
 

@@ -775,6 +775,35 @@ class AppTests(unittest.TestCase):
             }
         )
 
+    def test_home_assistant_sync_replays_registered_device_and_online_state(self):
+        device = {
+            "mac_address": "AA:BB:CC:DD:EE:FF",
+            "model": "ER307UWB",
+            "name": "ER307UWB",
+            "manufacturer": "WELLAND",
+            "kind": "ruler",
+            "home_assistant_registered": True,
+        }
+        with (
+            patch.object(main, "registered_devices", return_value=[device]),
+            patch.object(
+                main.ble_manager,
+                "status_snapshot",
+                return_value=[
+                    {
+                        "address": device["mac_address"],
+                        "status": "connected",
+                    }
+                ],
+            ),
+            patch.object(main, "send_device_to_home_assistant") as send_device,
+            patch.object(main, "send_device_online_status") as send_status,
+        ):
+            main.sync_home_assistant_devices_once()
+
+        send_device.assert_called_once_with(device)
+        send_status.assert_called_once_with(device["mac_address"], True)
+
     def test_webhook_accepts_wrapped_response(self):
         response = Mock()
         response.__enter__ = Mock(return_value=response)
