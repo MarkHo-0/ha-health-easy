@@ -699,9 +699,13 @@ class AppTests(unittest.TestCase):
         webhook_request = urlopen.call_args.args[0]
         self.assertEqual(
             webhook_request.full_url,
-            f"http://homeassistant:8123/api/webhook/{webhook_id}",
+            f"http://supervisor/core/api/webhook/{webhook_id}",
         )
         self.assertEqual(webhook_request.get_method(), "POST")
+        self.assertEqual(
+            webhook_request.get_header("Authorization"),
+            "Bearer test-token",
+        )
         self.assertEqual(
             json.loads(webhook_request.data),
             {
@@ -712,6 +716,24 @@ class AppTests(unittest.TestCase):
                 "kind": "scale",
             },
         )
+
+    def test_unconfigured_integration_reports_actionable_webhook_error(self):
+        error = main.HTTPError(
+            "http://supervisor/core/api/webhook/test",
+            404,
+            "Not Found",
+            {},
+            None,
+        )
+        with (
+            patch.dict(os.environ, {"SUPERVISOR_TOKEN": "test-token"}),
+            patch.object(main, "urlopen", side_effect=error),
+        ):
+            with self.assertRaisesRegex(
+                main.HomeAssistantSyncError,
+                "install and confirm the Health Easy integration",
+            ):
+                main.call_home_assistant_webhook({"action": "get_language"})
 
     def test_failed_home_assistant_sync_keeps_app_device_pending(self):
         candidate = {

@@ -1,6 +1,6 @@
 name: "Health Easy"
 slug: "health_easy"
-version: "0.1.2"
+version: "0.1.3"
 stage: experimental
 description: "Fully local, multi-user Home Assistant health-device management. Add devices with dedicated pages and data storage, avoiding many HA sensors. Supports two models reverse-engineered from APKs and BLE captures; more device contributions welcome."
 url: "https://github.com/MarkHo-0/ha-health-easy"
@@ -17,6 +17,7 @@ panel_icon: mdi:heart-pulse
 panel_title: "Health Easy"
 panel_admin: false
 host_dbus: true
+homeassistant_api: true
 discovery:
   - health_easy
 watchdog: "http://[HOST]:8099/health"

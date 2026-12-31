@@ -26,7 +26,7 @@ logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(mess
 LOGGER = logging.getLogger("health_easy")
 
 DB_PATH = os.environ.get("DB_PATH", "/data/health_easy.sqlite3")
-APP_VERSION = "0.1.2"
+APP_VERSION = "0.1.3"
 SCHEMA_PATH = Path(__file__).with_name("schema.sql")
 MAC_PATTERN = re.compile(r"^(?:[0-9A-Fa-f]{2}:){5}[0-9A-Fa-f]{2}$")
 DISCOVERY_DOMAIN = "health_easy"
@@ -203,24 +203,36 @@ def publish_integration_discovery(webhook_id):
 
 def call_home_assistant_webhook(payload):
     webhook_id = home_assistant_webhook_id()
+    token = os.environ["SUPERVISOR_TOKEN"]
     webhook_request = Request(
-        f"http://homeassistant:8123/api/webhook/{webhook_id}",
+        f"http://supervisor/core/api/webhook/{webhook_id}",
         data=json.dumps(payload).encode("utf-8"),
-        headers={"Content-Type": "application/json"},
+        headers={
+            "Authorization": f"Bearer {token}",
+            "Content-Type": "application/json",
+        },
         method="POST",
     )
     try:
         with urlopen(webhook_request, timeout=10) as response:
             result = json.loads(response.read().decode("utf-8"))
-    except (
-        HTTPError,
-        URLError,
-        TimeoutError,
-        OSError,
-        UnicodeDecodeError,
-        json.JSONDecodeError,
-    ) as error:
-        raise HomeAssistantSyncError("Home Assistant webhook request failed.") from error
+    except HTTPError as error:
+        if error.code == 404:
+            raise HomeAssistantSyncError(
+                "Health Easy integration webhook is not configured; install and "
+                "confirm the Health Easy integration in Home Assistant."
+            ) from error
+        raise HomeAssistantSyncError(
+            f"Home Assistant webhook request returned HTTP {error.code}."
+        ) from error
+    except URLError as error:
+        raise HomeAssistantSyncError(
+            f"Could not reach Home Assistant through the Supervisor proxy: {error.reason}."
+        ) from error
+    except (TimeoutError, OSError, UnicodeDecodeError, json.JSONDecodeError) as error:
+        raise HomeAssistantSyncError(
+            "Home Assistant returned an invalid webhook response."
+        ) from error
 
     if not isinstance(result, dict) or result.get("result") != "ok":
         raise HomeAssistantSyncError(
