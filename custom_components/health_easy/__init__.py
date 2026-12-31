@@ -60,6 +60,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     ) -> Response:
         return await async_handle_device(hass, entry.entry_id, request)
 
+    await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
     webhook.async_register(
         hass,
         DOMAIN,
@@ -69,7 +70,6 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         local_only=True,
         allowed_methods={"POST"},
     )
-    await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
     return True
 
 

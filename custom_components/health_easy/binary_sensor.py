@@ -74,10 +74,29 @@ async def async_setup_entry(
         async_dispatcher_connect(hass, SIGNAL_DEVICE_ADDED, add_device)
     )
 
-    def update_online(address: str, online: bool) -> None:
-        entity = entities.get(address)
-        if entity is not None:
-            entity.async_write_ha_state()
+    def update_online(address: str, _online: bool) -> None:
+        normalized_address = address.upper()
+        entity = entities.get(normalized_address)
+        if entity is None:
+            registered_device = device_registry.async_get_device(
+                {(DOMAIN, normalized_address)}
+            )
+            if (
+                registered_device is None
+                or entry.entry_id not in registered_device.config_entries
+            ):
+                return
+            add_device(
+                {
+                    "mac_address": normalized_address,
+                    "name": registered_device.name or normalized_address,
+                    "manufacturer": registered_device.manufacturer
+                    or "Health Easy",
+                    "model": registered_device.model,
+                }
+            )
+            return
+        entity.async_write_ha_state()
 
     entry.async_on_unload(
         async_dispatcher_connect(hass, SIGNAL_DEVICE_ONLINE, update_online)
