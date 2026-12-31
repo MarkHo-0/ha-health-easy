@@ -33,6 +33,17 @@ The integration and App are installed separately:
 
 Home Assistant creates a one-time persistent notification with these steps after the integration is set up. The sidebar choice remains a per-user setting and cannot be enabled by the App.
 
+## Updating
+
+Update both components in this order:
+
+1. Update the Health Easy Integration in Marketplace.
+2. Restart Home Assistant.
+3. Update the Health Easy App under **Settings > Apps > Health Easy**.
+4. Open the Health Easy Web UI once.
+
+Keep the Integration and App on the same version. The App warns if the Integration must be updated first.
+
 ## Use
 
 - An administrator can start a three-minute device scan, then add a discovered device.

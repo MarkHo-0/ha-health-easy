@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import re
+from pathlib import Path
 
 from aiohttp.web import Request, Response
 from homeassistant.components import persistent_notification, webhook
@@ -24,6 +25,22 @@ from .const import (
 
 MAC_PATTERN = re.compile(r"^(?:[0-9A-Fa-f]{2}:){5}[0-9A-Fa-f]{2}$")
 SUPPORTED_MODELS = {"FG2415LB": "scale", "ER307UWB": "ruler"}
+INTEGRATION_VERSION = json.loads(
+    Path(__file__).with_name("manifest.json").read_text(encoding="utf-8")
+)["version"]
+
+
+def _success_response(**data) -> Response:
+    return Response(
+        text=json.dumps(
+            {
+                "result": "ok",
+                "integration_version": INTEGRATION_VERSION,
+                **data,
+            }
+        ),
+        content_type="application/json",
+    )
 
 
 async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> None:
@@ -100,12 +117,7 @@ async def async_handle_device(
     if not isinstance(payload, dict):
         return Response(status=400)
     if payload.get("action") == "get_language":
-        return Response(
-            text=json.dumps(
-                {"result": "ok", "language": hass.config.language}
-            ),
-            content_type="application/json",
-        )
+        return _success_response(language=hass.config.language)
     if payload.get("action") == "list_people":
         people = []
         for state in hass.states.async_all("person"):
@@ -119,10 +131,7 @@ async def async_handle_device(
                 person["picture"] = picture
             people.append(person)
         people.sort(key=lambda person: person["name"].casefold())
-        return Response(
-            text=json.dumps({"result": "ok", "people": people}),
-            content_type="application/json",
-        )
+        return _success_response(people=people)
 
     address = payload.get("mac_address")
     if payload.get("action") == "set_device_name":
@@ -159,12 +168,7 @@ async def async_handle_device(
                 "model": registered_device.model,
             },
         )
-        return Response(
-            text=json.dumps(
-                {"result": "ok", "name": normalized_name}
-            ),
-            content_type="application/json",
-        )
+        return _success_response(name=normalized_name)
     if payload.get("action") == "set_online":
         online = payload.get("online")
         if (
@@ -190,10 +194,7 @@ async def async_handle_device(
         async_dispatcher_send(
             hass, SIGNAL_DEVICE_ONLINE, normalized_address, online
         )
-        return Response(
-            text=json.dumps({"result": "ok"}),
-            content_type="application/json",
-        )
+        return _success_response()
     if payload.get("action") == "set_button_event":
         event_type = payload.get("event_type")
         duration = payload.get("duration_seconds")
@@ -239,10 +240,7 @@ async def async_handle_device(
                 "sequence": event["sequence"],
             },
         )
-        return Response(
-            text=json.dumps({"result": "ok"}),
-            content_type="application/json",
-        )
+        return _success_response()
 
     model = payload.get("model")
     name = payload.get("name")
@@ -280,7 +278,4 @@ async def async_handle_device(
             "model": model,
         },
     )
-    return Response(
-        text=json.dumps({"result": "ok", "name": effective_name}),
-        content_type="application/json",
-    )
+    return _success_response(name=effective_name)

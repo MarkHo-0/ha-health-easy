@@ -46,6 +46,7 @@ _HOME_ASSISTANT_INTEGRATION_STATE = {
     "checked_at": None,
 }
 _HOME_ASSISTANT_INTEGRATION_LOCK = threading.Lock()
+VERSION_PATTERN = re.compile(r"^(\d+)\.(\d+)\.(\d+)$")
 
 app = Flask(__name__)
 app.wsgi_app = ProxyFix(app.wsgi_app, x_prefix=1)
@@ -198,6 +199,13 @@ def home_assistant_integration_snapshot():
         return dict(_HOME_ASSISTANT_INTEGRATION_STATE)
 
 
+def _version_tuple(version):
+    if not isinstance(version, str):
+        return (0, 0, 0)
+    match = VERSION_PATTERN.fullmatch(version)
+    return tuple(int(part) for part in match.groups()) if match else (0, 0, 0)
+
+
 def publish_integration_discovery(webhook_id):
     token = os.environ.get("SUPERVISOR_TOKEN")
     if not token:
@@ -325,7 +333,18 @@ def call_home_assistant_webhook(payload):
         raise HomeAssistantSyncError(
             f"Health Easy integration returned an invalid acknowledgment: {result!r}."
         )
-    _set_home_assistant_integration_state("ready")
+    integration_version = result.get("integration_version")
+    if _version_tuple(integration_version) < _version_tuple(APP_VERSION):
+        _set_home_assistant_integration_state(
+            "update_required",
+            (
+                "Update the Health Easy Integration before updating the App. "
+                f"Required: {APP_VERSION}; detected: "
+                f"{integration_version or 'older version'}."
+            ),
+        )
+    else:
+        _set_home_assistant_integration_state("ready")
     return result
 
 

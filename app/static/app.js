@@ -57,13 +57,16 @@ function updateIntegrationStatus(integration) {
     notice.textContent = "";
     return;
   }
+  const warningStates = new Set(["setup_required", "update_required"]);
   notice.classList.add(
-    integration.state === "setup_required" ? "warning" : "error",
+    warningStates.has(integration.state) ? "warning" : "error",
   );
+  const messages = {
+    setup_required: "home.integrationSetupRequired",
+    update_required: "home.integrationUpdateRequired",
+  };
   notice.textContent = translate(
-    integration.state === "setup_required"
-      ? "home.integrationSetupRequired"
-      : "home.integrationUnavailable",
+    messages[integration.state] || "home.integrationUnavailable",
   );
 }
 

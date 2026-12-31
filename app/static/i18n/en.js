@@ -15,6 +15,7 @@ window.HealthEasyMessages = {
     "home.note": "Select an added device to measure. The scale shows live weight first, then waits for body composition and electrode values. The ruler can collect multiple readings before confirmation. Set up the Health Easy integration once in Home Assistant; added devices will then be registered automatically.",
     "home.databaseConnected": "Database connected: {path} · refreshes every 2 seconds",
     "home.integrationSetupRequired": "Health Easy is not connected to Home Assistant. Open Settings > Devices & services, confirm the Health Easy integration setup, then return here. Added devices will sync automatically.",
+    "home.integrationUpdateRequired": "Please update the Health Easy Integration first, restart Home Assistant, and then update the App.",
     "home.integrationUnavailable": "Health Easy cannot currently reach the Home Assistant integration. Check that the integration is installed and loaded, then wait a moment or restart the App.",
     "home.statusLoadError": "Could not load App status: {message}",
     "home.deviceSyncError": "Could not sync device details with Home Assistant: {message}",

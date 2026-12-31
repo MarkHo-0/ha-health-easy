@@ -961,6 +961,91 @@ class AppTests(unittest.TestCase):
 
         self.assertEqual(result["language"], "zh-Hant")
 
+    def test_older_integration_reports_update_required(self):
+        response = Mock()
+        response.__enter__ = Mock(return_value=response)
+        response.__exit__ = Mock(return_value=False)
+        response.read.return_value = json.dumps(
+            {
+                "result": "ok",
+                "language": "en",
+                "integration_version": "0.1.7",
+            }
+        ).encode("utf-8")
+
+        with (
+            patch.object(
+                main,
+                "_HOME_ASSISTANT_INTEGRATION_STATE",
+                {
+                    "state": "unchecked",
+                    "message": None,
+                    "checked_at": None,
+                },
+            ),
+            patch.dict(os.environ, {"SUPERVISOR_TOKEN": "test-token"}),
+            patch.object(main, "urlopen", return_value=response),
+        ):
+            main.call_home_assistant_webhook({"action": "get_language"})
+            state = main.home_assistant_integration_snapshot()
+
+        self.assertEqual(state["state"], "update_required")
+        self.assertIn(main.APP_VERSION, state["message"])
+
+    def test_integration_without_version_reports_update_required(self):
+        response = Mock()
+        response.__enter__ = Mock(return_value=response)
+        response.__exit__ = Mock(return_value=False)
+        response.read.return_value = b'{"result":"ok","language":"en"}'
+
+        with (
+            patch.object(
+                main,
+                "_HOME_ASSISTANT_INTEGRATION_STATE",
+                {
+                    "state": "unchecked",
+                    "message": None,
+                    "checked_at": None,
+                },
+            ),
+            patch.dict(os.environ, {"SUPERVISOR_TOKEN": "test-token"}),
+            patch.object(main, "urlopen", return_value=response),
+        ):
+            main.call_home_assistant_webhook({"action": "get_language"})
+            state = main.home_assistant_integration_snapshot()
+
+        self.assertEqual(state["state"], "update_required")
+
+    def test_matching_integration_version_reports_ready(self):
+        response = Mock()
+        response.__enter__ = Mock(return_value=response)
+        response.__exit__ = Mock(return_value=False)
+        response.read.return_value = json.dumps(
+            {
+                "result": "ok",
+                "language": "en",
+                "integration_version": main.APP_VERSION,
+            }
+        ).encode("utf-8")
+
+        with (
+            patch.object(
+                main,
+                "_HOME_ASSISTANT_INTEGRATION_STATE",
+                {
+                    "state": "unchecked",
+                    "message": None,
+                    "checked_at": None,
+                },
+            ),
+            patch.dict(os.environ, {"SUPERVISOR_TOKEN": "test-token"}),
+            patch.object(main, "urlopen", return_value=response),
+        ):
+            main.call_home_assistant_webhook({"action": "get_language"})
+            state = main.home_assistant_integration_snapshot()
+
+        self.assertEqual(state["state"], "ready")
+
     def test_unconfigured_integration_reports_actionable_webhook_error(self):
         error = main.HTTPError(
             "http://homeassistant:8123/api/webhook/test",
