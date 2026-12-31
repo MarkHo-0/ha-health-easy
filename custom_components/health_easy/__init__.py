@@ -8,7 +8,7 @@ from aiohttp.web import Request, Response
 from homeassistant.components import persistent_notification, webhook
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import EVENT_STATE_CHANGED
-from homeassistant.core import Event, HomeAssistant
+from homeassistant.core import Event, HomeAssistant, callback
 from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers.dispatcher import async_dispatcher_send
 
@@ -88,6 +88,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> None:
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
     device_registry = dr.async_get(hass)
 
+    @callback
     def handle_device_registry_update(event: Event) -> None:
         data = event.data
         if data.get("action") != "update":
@@ -128,6 +129,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> None:
             },
         )
 
+    @callback
     def handle_reference_update(event: Event) -> None:
         data = event.data
         entity_id = data.get("entity_id")

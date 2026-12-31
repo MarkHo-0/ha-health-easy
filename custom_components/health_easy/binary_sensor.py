@@ -9,7 +9,7 @@ from homeassistant.components.binary_sensor import (
     BinarySensorEntity,
 )
 from homeassistant.config_entries import ConfigEntry
-from homeassistant.core import HomeAssistant
+from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers.device_registry import DeviceInfo
 from homeassistant.helpers.dispatcher import async_dispatcher_connect
@@ -31,6 +31,7 @@ async def async_setup_entry(
     entry_data = hass.data[DOMAIN][entry.entry_id]
     entities: dict[str, HealthEasyOnlineBinarySensor] = {}
 
+    @callback
     def add_device(device: dict[str, Any]) -> None:
         address = device.get("mac_address")
         model = device.get("model")
@@ -77,6 +78,7 @@ async def async_setup_entry(
         async_dispatcher_connect(hass, SIGNAL_DEVICE_ADDED, add_device)
     )
 
+    @callback
     def update_online(address: str, _online: bool) -> None:
         normalized_address = address.upper()
         entity = entities.get(normalized_address)

@@ -6,7 +6,7 @@ from typing import Any
 
 from homeassistant.components.sensor import SensorEntity
 from homeassistant.config_entries import ConfigEntry
-from homeassistant.core import HomeAssistant
+from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers.device_registry import DeviceInfo
 from homeassistant.helpers.dispatcher import async_dispatcher_connect
@@ -28,6 +28,7 @@ async def async_setup_entry(
     entry_data = hass.data[DOMAIN][entry.entry_id]
     entities: dict[str, HealthEasyConfirmButtonSensor] = {}
 
+    @callback
     def add_device(device: dict[str, Any]) -> None:
         address = device.get("mac_address")
         model = device.get("model")
@@ -72,6 +73,7 @@ async def async_setup_entry(
         async_dispatcher_connect(hass, SIGNAL_DEVICE_ADDED, add_device)
     )
 
+    @callback
     def update_button(address: str, _event_type: str) -> None:
         normalized_address = address.upper()
         entity = entities.get(normalized_address)

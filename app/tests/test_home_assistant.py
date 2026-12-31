@@ -12,6 +12,11 @@ def _module(name, **attributes):
     return module
 
 
+def _fake_callback(func):
+    func._hass_callback = True
+    return func
+
+
 class HomeAssistantOnlineSensorTests(unittest.IsolatedAsyncioTestCase):
     async def test_status_event_recreates_missing_online_sensor(self):
         address = "C0:60:50:00:61:19"
@@ -73,7 +78,7 @@ class HomeAssistantOnlineSensorTests(unittest.IsolatedAsyncioTestCase):
                 "homeassistant.config_entries", ConfigEntry=object
             ),
             "homeassistant.core": _module(
-                "homeassistant.core", HomeAssistant=object
+                "homeassistant.core", HomeAssistant=object, callback=_fake_callback
             ),
             "homeassistant.helpers": _module("homeassistant.helpers"),
             "homeassistant.helpers.device_registry": device_registry,
@@ -124,6 +129,8 @@ class HomeAssistantOnlineSensorTests(unittest.IsolatedAsyncioTestCase):
         entry_data["online"][address] = False
         callbacks["health_easy_device_online"](address, False)
         self.assertEqual(added_entities[0].state_writes, 1)
+        for listener in callbacks.values():
+            self.assertTrue(getattr(listener, "_hass_callback", False))
 
     async def test_confirm_button_event_updates_ruler_sensor(self):
         address = "C0:60:50:00:61:19"
@@ -178,7 +185,7 @@ class HomeAssistantOnlineSensorTests(unittest.IsolatedAsyncioTestCase):
                 "homeassistant.config_entries", ConfigEntry=object
             ),
             "homeassistant.core": _module(
-                "homeassistant.core", HomeAssistant=object
+                "homeassistant.core", HomeAssistant=object, callback=_fake_callback
             ),
             "homeassistant.helpers": _module("homeassistant.helpers"),
             "homeassistant.helpers.device_registry": _module(
@@ -240,6 +247,8 @@ class HomeAssistantOnlineSensorTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(added_entities[0].extra_state_attributes["sequence"], 1)
         callbacks["health_easy_confirm_button"](address, "long_pressed")
         self.assertEqual(added_entities[0].state_writes, 1)
+        for listener in callbacks.values():
+            self.assertTrue(getattr(listener, "_hass_callback", False))
 
 
 if __name__ == "__main__":
