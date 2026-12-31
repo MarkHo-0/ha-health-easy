@@ -35,6 +35,13 @@ class AppTests(unittest.TestCase):
         self.assertNotIn(b"language-select", response.data)
         self.assertIn(b'id="registered-devices"', response.data)
 
+    def test_dockerfile_copies_all_runtime_python_modules(self):
+        dockerfile = (Path(__file__).parents[1] / "Dockerfile").read_text(
+            encoding="utf-8"
+        )
+
+        self.assertIn("COPY *.py schema.sql ./", dockerfile)
+
     def test_app_uses_home_assistant_language(self):
         with patch.object(main, "home_assistant_language", return_value="zh-Hant"):
             response = self.client.get("/")

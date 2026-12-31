@@ -10,8 +10,7 @@ WORKDIR /app
 COPY requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
 
-COPY main.py schema.sql event.py ha_status_listener.py ./
-COPY ble_devices.py ble_service.py ./
+COPY *.py schema.sql ./
 COPY devices ./devices
 COPY templates ./templates
 COPY static ./static
