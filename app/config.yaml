@@ -1,6 +1,6 @@
 name: "Health Easy"
 slug: "health_easy"
-version: "0.1.7"
+version: "0.1.8"
 stage: experimental
 description: "Local, multi-user health-device management for Home Assistant. Discover supported BLE devices, use dedicated measurement pages, save local history, bind scale users to Home Assistant Persons, and keep HA entities focused on device connectivity."
 url: "https://github.com/MarkHo-0/ha-health-easy"
