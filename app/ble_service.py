@@ -19,7 +19,11 @@ from event import event_bus
 
 
 DISCOVERY_SECONDS = 180
+FRONTEND_ACTIVE_SECONDS = 10.0
+NORMAL_DISCONNECT_RETRY_SECONDS = 0.5
+FAILED_CONNECT_RETRY_SCHEDULE = (1.0, 2.0, 3.0)
 RULER_LONG_PRESS_SECONDS = 1.0
+RULER_RELEASE_SECONDS = 1.0
 PASSIVE_ADVERTISEMENT_PATTERNS = [
     (0, 0xFF, b"\xAC"),
     (0, 0xFF, b"\xCA"),
@@ -39,6 +43,12 @@ class BLEManager:
         self._states: dict[str, dict[str, Any]] = {}
         self._connecting: set[str] = set()
         self._retry_after: dict[str, float] = {}
+        self._connect_failures: dict[str, int] = {}
+        self._frontend_active_until: float = 0.0
+        self._loop: asyncio.AbstractEventLoop | None = None
+        self._scan_changed: asyncio.Event | None = None
+        self._scanner_pause_count = 0
+        self._current_scan_mode: str | None = None
         self._weight_state: dict[str, dict[str, Any]] = {}
         self._weight_lock = threading.RLock()
         self._notification_processors: dict[tuple[str, str], Any] = {}
@@ -51,11 +61,13 @@ class BLEManager:
         self._pending_ruler_readings: list[dict[str, Any]] = []
         self._ruler_live_readings: dict[str, dict[str, Any]] = {}
         self._next_ruler_reading_id = 1
+        self._ruler_interaction_lock = threading.Lock()
         self._ruler_locked: dict[str, bool] = {}
         self._ruler_unlocked_since: dict[str, float | None] = {}
         self._ruler_button_started: dict[str, float] = {}
         self._ruler_button_last_pressed: dict[str, float] = {}
         self._ruler_long_press_emitted: set[str] = set()
+        self._ruler_release_timers: dict[str, threading.Timer] = {}
 
     def load_registered_devices(self, devices: list[dict[str, Any]]) -> None:
         with self._state_lock:
@@ -158,6 +170,7 @@ class BLEManager:
         with self._discovery_lock:
             self._candidates.clear()
             self._discovery_deadline = time.monotonic() + DISCOVERY_SECONDS
+        self._signal_scan_change()
         LOGGER.info("Started a %s-second BLE device discovery.", DISCOVERY_SECONDS)
 
     def stop_discovery(self, clear_candidates: bool = True) -> None:
@@ -165,6 +178,53 @@ class BLEManager:
             self._discovery_deadline = None
             if clear_candidates:
                 self._candidates.clear()
+        self._signal_scan_change()
+
+    def notify_frontend_active(self) -> None:
+        self._frontend_active_until = time.monotonic() + FRONTEND_ACTIVE_SECONDS
+        if self._current_scan_mode != "active":
+            self._signal_scan_change()
+
+    def desired_scan_mode(self) -> str:
+        now = time.monotonic()
+        with self._discovery_lock:
+            discovery_active = (
+                self._discovery_deadline is not None
+                and now < self._discovery_deadline
+            )
+        if discovery_active or now < self._frontend_active_until:
+            return "active"
+        return "passive"
+
+    def _next_retry_delay(self, address: str, *, connected: bool) -> float:
+        if connected:
+            self._connect_failures.pop(address, None)
+            return NORMAL_DISCONNECT_RETRY_SECONDS
+        failures = self._connect_failures.get(address, 0) + 1
+        self._connect_failures[address] = failures
+        index = min(failures - 1, len(FAILED_CONNECT_RETRY_SCHEDULE) - 1)
+        return FAILED_CONNECT_RETRY_SCHEDULE[index]
+
+    def _signal_scan_change(self) -> None:
+        loop = self._loop
+        event = self._scan_changed
+        if loop is not None and event is not None:
+            try:
+                loop.call_soon_threadsafe(event.set)
+            except RuntimeError:
+                pass
+
+    def _build_scanner(self, mode: str) -> BleakScanner:
+        if mode == "active":
+            return BleakScanner(
+                detection_callback=self._on_advertisement,
+                scanning_mode="active",
+            )
+        return BleakScanner(
+            detection_callback=self._on_advertisement,
+            scanning_mode="passive",
+            bluez={"or_patterns": PASSIVE_ADVERTISEMENT_PATTERNS},
+        )
 
     def discovery_snapshot(self) -> dict[str, Any]:
         with self._discovery_lock:
@@ -295,18 +355,59 @@ class BLEManager:
 
     async def _run(self) -> None:
         self._queue = asyncio.Queue(maxsize=256)
+        self._loop = asyncio.get_running_loop()
+        self._scan_changed = asyncio.Event()
         persist_task = asyncio.create_task(self._persist_loop())
-        scanner = BleakScanner(
-            detection_callback=self._on_advertisement,
-            scanning_mode="passive",
-            bluez={"or_patterns": PASSIVE_ADVERTISEMENT_PATTERNS},
-        )
+        scanner: BleakScanner | None = None
         try:
-            await scanner.start()
-            LOGGER.info("Bluetooth scanning started.")
-            await asyncio.Event().wait()
+            while True:
+                self._scan_changed.clear()
+                target_mode = (
+                    None
+                    if self._scanner_pause_count > 0
+                    else self.desired_scan_mode()
+                )
+                if target_mode != self._current_scan_mode:
+                    if scanner is not None:
+                        await scanner.stop()
+                        scanner = None
+                    if target_mode is not None:
+                        scanner = self._build_scanner(target_mode)
+                        await scanner.start()
+                        LOGGER.info(
+                            "Bluetooth scanning started (mode=%s).", target_mode
+                        )
+                    self._current_scan_mode = target_mode
+
+                if self._current_scan_mode == "active":
+                    now = time.monotonic()
+                    with self._discovery_lock:
+                        discovery_remaining = (
+                            max(0.0, self._discovery_deadline - now)
+                            if self._discovery_deadline is not None
+                            else 0.0
+                        )
+                    frontend_remaining = max(
+                        0.0, self._frontend_active_until - now
+                    )
+                    timeout = max(
+                        0.1,
+                        min(5.0, max(discovery_remaining, frontend_remaining)),
+                    )
+                    try:
+                        await asyncio.wait_for(
+                            self._scan_changed.wait(), timeout=timeout
+                        )
+                    except asyncio.TimeoutError:
+                        continue
+                else:
+                    await self._scan_changed.wait()
         finally:
-            await scanner.stop()
+            if scanner is not None:
+                await scanner.stop()
+            self._current_scan_mode = None
+            self._loop = None
+            self._scan_changed = None
             persist_task.cancel()
 
     def _on_advertisement(self, device: Any, advertisement: Any) -> None:
@@ -365,9 +466,20 @@ class BLEManager:
     async def _connect(self, device: Any, target: dict[str, Any]) -> None:
         address = target["mac_address"]
         connected = False
+        scanner_paused = True
+        self._scanner_pause_count += 1
+        self._signal_scan_change()
         try:
+            await asyncio.sleep(0)
             async with BleakClient(device) as client:
                 connected = True
+                self._connect_failures.pop(address, None)
+                if scanner_paused:
+                    self._scanner_pause_count = max(
+                        0, self._scanner_pause_count - 1
+                    )
+                    scanner_paused = False
+                    self._signal_scan_change()
                 self._set_status(address, "connected")
                 event_bus.emit("connected", mac_address=address)
                 await self._subscribe(client, address, target)
@@ -379,8 +491,15 @@ class BLEManager:
             LOGGER.warning("BLE connection to %s failed: %s", target["name"], error)
             self._set_status(address, "disconnected", str(error))
         finally:
+            if scanner_paused:
+                self._scanner_pause_count = max(
+                    0, self._scanner_pause_count - 1
+                )
+                self._signal_scan_change()
             self._connecting.discard(address)
-            self._retry_after[address] = time.monotonic() + 3
+            self._retry_after[address] = time.monotonic() + self._next_retry_delay(
+                address, connected=connected
+            )
             if connected:
                 event_bus.emit("disconnected", mac_address=address)
                 self._reset_ruler_interaction(address)
@@ -675,74 +794,124 @@ class BLEManager:
                     "button_pressed": reading["button_pressed"],
                     "received_at": datetime.now(timezone.utc).isoformat(),
                 }
-        if not reading["button_pressed"]:
-            if self._ruler_unlocked_since.get(normalized_address) is None:
-                self._ruler_unlocked_since[normalized_address] = now
-            elif now - self._ruler_unlocked_since[normalized_address] >= 1:
-                self._ruler_locked[normalized_address] = False
-                self._complete_ruler_button(normalized_address)
-            return
+        event_to_emit: tuple[str, float] | None = None
+        should_buffer = False
+        with self._ruler_interaction_lock:
+            if not reading["button_pressed"]:
+                unlocked_since = self._ruler_unlocked_since.get(normalized_address)
+                if unlocked_since is None:
+                    self._ruler_unlocked_since[normalized_address] = now
+                    self._schedule_ruler_release_locked(normalized_address)
+                elif now - unlocked_since >= RULER_RELEASE_SECONDS:
+                    self._cancel_ruler_release_locked(normalized_address)
+                    self._ruler_locked[normalized_address] = False
+                    event_to_emit = self._pop_ruler_button_event_locked(
+                        normalized_address
+                    )
+            else:
+                self._ruler_unlocked_since[normalized_address] = None
+                self._schedule_ruler_release_locked(normalized_address)
+                started_at = self._ruler_button_started.setdefault(
+                    normalized_address, now
+                )
+                self._ruler_button_last_pressed[normalized_address] = now
+                if (
+                    now - started_at >= RULER_LONG_PRESS_SECONDS
+                    and normalized_address not in self._ruler_long_press_emitted
+                ):
+                    self._ruler_long_press_emitted.add(normalized_address)
+                    event_to_emit = ("long_pressed", now - started_at)
+                if not self._ruler_locked.get(normalized_address, False):
+                    self._ruler_locked[normalized_address] = True
+                    should_buffer = True
 
-        self._ruler_unlocked_since[normalized_address] = None
-        started_at = self._ruler_button_started.setdefault(
-            normalized_address, now
-        )
-        self._ruler_button_last_pressed[normalized_address] = now
-        if (
-            now - started_at >= RULER_LONG_PRESS_SECONDS
-            and normalized_address not in self._ruler_long_press_emitted
-        ):
-            self._ruler_long_press_emitted.add(normalized_address)
+        if should_buffer:
+            with self._pending_ruler_lock:
+                self._pending_ruler_readings.append(
+                    {
+                        "id": self._next_ruler_reading_id,
+                        "mac_address": normalized_address,
+                        "length_cm": reading["length_cm"],
+                        "length_mm": reading["length_mm"],
+                        "length_inch": reading["length_inch"],
+                        "length_ft": reading["length_ft"],
+                        "length_ft_in": reading["length_ft_in"],
+                        "measured_at": datetime.now(timezone.utc).isoformat(),
+                    }
+                )
+                self._next_ruler_reading_id += 1
+        if event_to_emit is not None:
+            event_type, duration_seconds = event_to_emit
             event_bus.emit(
                 "confirm_button",
                 mac_address=normalized_address,
-                event_type="long_pressed",
-                duration_seconds=now - started_at,
+                event_type=event_type,
+                duration_seconds=duration_seconds,
             )
-        if self._ruler_locked.get(normalized_address, False):
-            return
 
-        with self._pending_ruler_lock:
-            self._pending_ruler_readings.append(
-                {
-                    "id": self._next_ruler_reading_id,
-                    "mac_address": normalized_address,
-                    "length_cm": reading["length_cm"],
-                    "length_mm": reading["length_mm"],
-                    "length_inch": reading["length_inch"],
-                    "length_ft": reading["length_ft"],
-                    "length_ft_in": reading["length_ft_in"],
-                    "measured_at": datetime.now(timezone.utc).isoformat(),
-                }
-            )
-            self._next_ruler_reading_id += 1
-        self._ruler_locked[normalized_address] = True
+    def _schedule_ruler_release_locked(self, address: str) -> None:
+        self._cancel_ruler_release_locked(address)
+        timer = threading.Timer(
+            RULER_RELEASE_SECONDS,
+            self._complete_ruler_button,
+            args=(address,),
+        )
+        timer.daemon = True
+        self._ruler_release_timers[address] = timer
+        timer.start()
 
-    def _complete_ruler_button(self, address: str) -> None:
+    def _cancel_ruler_release_locked(self, address: str) -> None:
+        timer = self._ruler_release_timers.pop(address, None)
+        if timer is not None:
+            timer.cancel()
+
+    def _pop_ruler_button_event_locked(
+        self, address: str
+    ) -> tuple[str, float] | None:
         started_at = self._ruler_button_started.pop(address, None)
         last_pressed_at = self._ruler_button_last_pressed.pop(address, None)
         long_press_emitted = address in self._ruler_long_press_emitted
         self._ruler_long_press_emitted.discard(address)
         if started_at is None or last_pressed_at is None or long_press_emitted:
-            return
-        event_bus.emit(
-            "confirm_button",
-            mac_address=address,
-            event_type=(
-                "long_pressed"
-                if last_pressed_at - started_at >= RULER_LONG_PRESS_SECONDS
-                else "pressed"
-            ),
-            duration_seconds=last_pressed_at - started_at,
+            return None
+        duration = last_pressed_at - started_at
+        event_type = (
+            "long_pressed" if duration >= RULER_LONG_PRESS_SECONDS else "pressed"
         )
+        return (event_type, duration)
+
+    def _complete_ruler_button(self, address: str) -> None:
+        with self._ruler_interaction_lock:
+            self._ruler_release_timers.pop(address, None)
+            self._ruler_locked[address] = False
+            self._ruler_unlocked_since.pop(address, None)
+            event_to_emit = self._pop_ruler_button_event_locked(address)
+        if event_to_emit is not None:
+            event_type, duration_seconds = event_to_emit
+            event_bus.emit(
+                "confirm_button",
+                mac_address=address,
+                event_type=event_type,
+                duration_seconds=duration_seconds,
+            )
 
     def _reset_ruler_interaction(self, address: str) -> None:
         normalized_address = address.upper()
-        self._ruler_locked.pop(normalized_address, None)
-        self._ruler_unlocked_since.pop(normalized_address, None)
-        self._ruler_button_started.pop(normalized_address, None)
-        self._ruler_button_last_pressed.pop(normalized_address, None)
-        self._ruler_long_press_emitted.discard(normalized_address)
+        with self._ruler_interaction_lock:
+            self._cancel_ruler_release_locked(normalized_address)
+            event_to_emit = self._pop_ruler_button_event_locked(
+                normalized_address
+            )
+            self._ruler_locked.pop(normalized_address, None)
+            self._ruler_unlocked_since.pop(normalized_address, None)
+        if event_to_emit is not None:
+            event_type, duration_seconds = event_to_emit
+            event_bus.emit(
+                "confirm_button",
+                mac_address=normalized_address,
+                event_type=event_type,
+                duration_seconds=duration_seconds,
+            )
 
     def _enqueue(
         self, address: str, reading_type: str, reading: dict[str, Any]

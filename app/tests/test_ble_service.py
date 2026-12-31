@@ -303,6 +303,78 @@ class BLEServiceTests(unittest.TestCase):
             duration_seconds=1.0,
         )
 
+    def test_ruler_single_press_emits_pressed_when_notifications_stop(self):
+        address = "AA:BB:CC:DD:EE:FF"
+        reading = {
+            "length_cm": 150.0,
+            "length_mm": 1500.0,
+            "length_inch": 59.06,
+            "length_ft": 4,
+            "length_ft_in": 11.06,
+            "button_pressed": True,
+        }
+        scheduled = []
+
+        class FakeTimer:
+            def __init__(self, _interval, function, args=()):
+                self.function = function
+                self.args = args
+                self.daemon = False
+                self.cancelled = False
+                scheduled.append(self)
+
+            def start(self):
+                pass
+
+            def cancel(self):
+                self.cancelled = True
+
+        with (
+            patch("ble_service.threading.Timer", side_effect=FakeTimer),
+            patch("ble_service.time.monotonic", side_effect=[300.0, 305.0]),
+            patch("ble_service.event_bus.emit") as emit,
+        ):
+            self.manager._collect_ruler_measurement(address, reading)
+            emit.assert_not_called()
+            self.assertEqual(len(scheduled), 1)
+            scheduled[-1].function(*scheduled[-1].args)
+            self.assertEqual(emit.call_count, 1)
+
+            self.manager._collect_ruler_measurement(address, reading)
+            self.assertEqual(len(scheduled), 2)
+            scheduled[-1].function(*scheduled[-1].args)
+            self.assertEqual(emit.call_count, 2)
+
+        for call in emit.call_args_list:
+            self.assertEqual(call.kwargs["event_type"], "pressed")
+
+    def test_ruler_disconnect_flushes_pending_short_press(self):
+        address = "AA:BB:CC:DD:EE:FF"
+        reading = {
+            "length_cm": 150.0,
+            "length_mm": 1500.0,
+            "length_inch": 59.06,
+            "length_ft": 4,
+            "length_ft_in": 11.06,
+            "button_pressed": True,
+        }
+        with (
+            patch("ble_service.threading.Timer") as timer_cls,
+            patch("ble_service.time.monotonic", return_value=400.0),
+            patch("ble_service.event_bus.emit") as emit,
+        ):
+            self.manager._collect_ruler_measurement(address, reading)
+            emit.assert_not_called()
+            self.manager._reset_ruler_interaction(address)
+
+        timer_cls.return_value.cancel.assert_called_once_with()
+        emit.assert_called_once_with(
+            "confirm_button",
+            mac_address=address,
+            event_type="pressed",
+            duration_seconds=0.0,
+        )
+
     def test_ruler_initialization_writes_after_subscribe_delay(self):
         address = "AA:BB:CC:DD:EE:FF"
         characteristic = object()
@@ -452,8 +524,9 @@ class BLEServiceTests(unittest.TestCase):
 
         client = FakeClient()
 
-        async def disconnect_after_one_check(_seconds):
-            client.is_connected = False
+        async def disconnect_after_one_check(seconds):
+            if seconds > 0:
+                client.is_connected = False
 
         with (
             patch("ble_service.BleakClient", return_value=client),
@@ -472,6 +545,75 @@ class BLEServiceTests(unittest.TestCase):
             [address, address],
         )
         self.assertEqual(self.manager.status_snapshot_for(address), "disconnected")
+
+    def test_scan_mode_switches_to_active_for_frontend_and_back_to_passive(self):
+        with patch("ble_service.time.monotonic", side_effect=[100.0, 100.0, 105.0, 111.0]):
+            self.assertEqual(self.manager.desired_scan_mode(), "passive")
+            self.manager.notify_frontend_active()
+            self.assertEqual(self.manager.desired_scan_mode(), "active")
+            self.assertEqual(self.manager.desired_scan_mode(), "passive")
+
+    def test_adaptive_retry_delay_resets_after_successful_connection(self):
+        address = "AA:BB:CC:DD:EE:FF"
+        self.assertEqual(
+            self.manager._next_retry_delay(address, connected=False), 1.0
+        )
+        self.assertEqual(
+            self.manager._next_retry_delay(address, connected=False), 2.0
+        )
+        self.assertEqual(
+            self.manager._next_retry_delay(address, connected=False), 3.0
+        )
+        self.assertEqual(
+            self.manager._next_retry_delay(address, connected=False), 3.0
+        )
+        self.assertEqual(
+            self.manager._next_retry_delay(address, connected=True), 0.5
+        )
+        self.assertEqual(
+            self.manager._next_retry_delay(address, connected=False), 1.0
+        )
+
+    def test_connect_pauses_scanner_until_connected(self):
+        address = "AA:BB:CC:DD:EE:FF"
+        target = {
+            "mac_address": address,
+            "name": "ER307UWB",
+            "kind": "ruler",
+            "model": "ER307UWB",
+            "notify_characteristics": ("0000feb2-0000-1000-8000-00805f9b34fb",),
+        }
+        self.manager.register_device({**target, "manufacturer": "WELLAND"})
+        pause_counts = []
+        manager = self.manager
+
+        class FakeClient:
+            is_connected = True
+
+            async def __aenter__(self):
+                pause_counts.append(("connecting", manager._scanner_pause_count))
+                return self
+
+            async def __aexit__(self, _type, _value, _traceback):
+                self.is_connected = False
+
+        client = FakeClient()
+
+        async def record_and_disconnect(seconds):
+            if seconds > 0:
+                pause_counts.append(("connected", manager._scanner_pause_count))
+                client.is_connected = False
+
+        with (
+            patch("ble_service.BleakClient", return_value=client),
+            patch.object(self.manager, "_subscribe", new=AsyncMock()),
+            patch("ble_service.asyncio.sleep", side_effect=record_and_disconnect),
+            patch("ble_service.event_bus.emit"),
+        ):
+            asyncio.run(self.manager._connect(object(), target))
+
+        self.assertEqual(pause_counts, [("connecting", 1), ("connected", 0)])
+        self.assertEqual(self.manager._scanner_pause_count, 0)
 
 
 if __name__ == "__main__":

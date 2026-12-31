@@ -662,6 +662,7 @@ def get_registered_device_view(address):
 @app.get("/devices/<address>/measure")
 def device_measurement_page(address):
     device, module = get_registered_device_view(address)
+    ble_manager.notify_frontend_active()
     if device["kind"] == "scale":
         ble_manager.start_scale_measurement(device["mac_address"])
     return render_template(
@@ -725,6 +726,7 @@ def health():
 
 @app.get("/api/status")
 def api_status():
+    ble_manager.notify_frontend_active()
     return jsonify(
         status="ok",
         database="sqlite",
@@ -812,6 +814,7 @@ def api_readings():
 
 @app.get("/api/devices/<address>/measurement")
 def api_device_measurement(address):
+    ble_manager.notify_frontend_active()
     device, _module = get_registered_device_view(address)
     if device["kind"] == "scale":
         return jsonify(
