@@ -1016,6 +1016,34 @@ class AppTests(unittest.TestCase):
 
         self.assertEqual(state["state"], "update_required")
 
+    def test_empty_integration_response_reports_update_required(self):
+        response = Mock()
+        response.__enter__ = Mock(return_value=response)
+        response.__exit__ = Mock(return_value=False)
+        response.read.return_value = b""
+
+        with (
+            patch.object(
+                main,
+                "_HOME_ASSISTANT_INTEGRATION_STATE",
+                {
+                    "state": "unchecked",
+                    "message": None,
+                    "checked_at": None,
+                },
+            ),
+            patch.dict(os.environ, {"SUPERVISOR_TOKEN": "test-token"}),
+            patch.object(main, "urlopen", return_value=response),
+        ):
+            with self.assertRaisesRegex(
+                main.HomeAssistantSyncError,
+                "outdated or not loaded",
+            ):
+                main.call_home_assistant_webhook({"action": "set_online"})
+            state = main.home_assistant_integration_snapshot()
+
+        self.assertEqual(state["state"], "update_required")
+
     def test_matching_integration_version_reports_ready(self):
         response = Mock()
         response.__enter__ = Mock(return_value=response)
@@ -1045,6 +1073,27 @@ class AppTests(unittest.TestCase):
             state = main.home_assistant_integration_snapshot()
 
         self.assertEqual(state["state"], "ready")
+
+    def test_status_keeps_database_devices_when_ble_state_is_empty(self):
+        device = {
+            "mac_address": "AA:BB:CC:DD:EE:FF",
+            "model": "ER307UWB",
+            "name": "Kitchen ruler",
+            "manufacturer": "WELLAND",
+            "kind": "ruler",
+            "added_at": "2027-01-01T00:00:00+00:00",
+            "home_assistant_registered": True,
+        }
+        with (
+            patch.object(main, "registered_devices", return_value=[device]),
+            patch.object(main.ble_manager, "status_snapshot", return_value=[]),
+        ):
+            snapshot = main.registered_device_status_snapshot()
+
+        self.assertEqual(snapshot[0]["address"], device["mac_address"])
+        self.assertEqual(snapshot[0]["name"], device["name"])
+        self.assertEqual(snapshot[0]["status"], "stopped")
+        self.assertIsNone(snapshot[0]["rssi"])
 
     def test_unconfigured_integration_reports_actionable_webhook_error(self):
         error = main.HTTPError(

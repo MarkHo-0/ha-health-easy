@@ -307,8 +307,26 @@ def call_home_assistant_webhook(payload):
         ) from error
 
     try:
+        if not response_body:
+            raise json.JSONDecodeError(
+                "Empty webhook response",
+                "",
+                0,
+            )
         result = json.loads(response_body.decode("utf-8"))
     except (UnicodeDecodeError, json.JSONDecodeError) as error:
+        if not response_body:
+            _set_home_assistant_integration_state(
+                "update_required",
+                (
+                    "The Health Easy Integration returned no response. "
+                    "Update the Integration and restart Home Assistant."
+                ),
+            )
+            raise HomeAssistantSyncError(
+                "Health Easy Integration is outdated or not loaded; update the "
+                "Integration and restart Home Assistant."
+            ) from error
         preview = repr(response_body[:160])
         _set_home_assistant_integration_state(
             "unavailable",
@@ -651,13 +669,43 @@ def api_status():
         database_path=Path(DB_PATH).name,
         app_version=APP_VERSION,
         integration=home_assistant_integration_snapshot(),
-        devices=ble_manager.status_snapshot(),
+        devices=registered_device_status_snapshot(),
         discovery=(
             ble_manager.discovery_snapshot()
             if home_assistant_is_admin()
             else {"active": False, "remaining_seconds": 0, "candidates": []}
         ),
     )
+
+
+def registered_device_status_snapshot():
+    runtime_states = {
+        state["address"]: state
+        for state in ble_manager.status_snapshot()
+    }
+    try:
+        registered = registered_devices()
+    except sqlite3.OperationalError as error:
+        if "no such table: devices" not in str(error):
+            raise
+        LOGGER.warning(
+            "Device table is not initialized; showing BLE runtime state."
+        )
+        return list(runtime_states.values())
+    devices = []
+    for device in registered:
+        state = runtime_states.get(device["mac_address"], {})
+        devices.append(
+            {
+                **device,
+                "address": device["mac_address"],
+                "status": state.get("status", "stopped"),
+                "last_seen": state.get("last_seen"),
+                "rssi": state.get("rssi"),
+                "error": state.get("error"),
+            }
+        )
+    return devices
 
 
 @app.post("/api/home-assistant/sync")
