@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from datetime import datetime
 from pathlib import Path
 from typing import Any, Optional
 
@@ -32,6 +33,7 @@ DEVICE = {
     "notify_characteristics": (
         "0000feb2-0000-1000-8000-00805f9b34fb",
     ),
+    "write_characteristic": "0000feb1-0000-1000-8000-00805f9b34fb",
 }
 
 
@@ -60,13 +62,50 @@ def _round_measurement(value: float, decimals: int) -> float:
     return whole + rounded_fraction / scale
 
 
+def build_initialization_packet(
+    *,
+    timestamp: int | None = None,
+    utc_offset_seconds: int | None = None,
+) -> bytes:
+    now = datetime.now().astimezone()
+    timestamp = int(now.timestamp()) if timestamp is None else timestamp
+    if utc_offset_seconds is None:
+        offset = now.utcoffset()
+        utc_offset_seconds = int(offset.total_seconds()) if offset is not None else 0
+
+    offset_minutes = abs(utc_offset_seconds) // 60
+    if utc_offset_seconds < 0:
+        offset_minutes |= 0x8000
+
+    packet = bytearray(b"\xAC\x52\xC0")
+    packet.extend((1, 1))
+    packet.extend(timestamp.to_bytes(4, "big"))
+    packet.extend(offset_minutes.to_bytes(2, "big"))
+    packet.extend(b"\x00" * 8)
+    packet.append(sum(packet[2:]) & 0xFF)
+    return bytes(packet)
+
+
 def decode_notification(data: bytes) -> Optional[dict[str, Any]]:
-    if len(data) != 8 or data[0] not in (0xAC, 0xCA):
+    if (
+        len(data) not in (8, 10)
+        or data[0] not in (0xAC, 0xCA)
+        or data[1] != 0x53
+    ):
         return None
 
     message_type = data[1]
     payload = data[2:]
     device_type = payload[0]
+    if len(data) == 8 and device_type in (0xA0, 0xA1):
+        body_type = 0
+        unit = (payload[-1] >> 5) & 0x07
+    elif len(data) == 10 and device_type in (0xA4, 0xA5):
+        body_type = payload[5]
+        unit = payload[6]
+    else:
+        return None
+
     raw_length = int.from_bytes(payload[1:3], "big")
     precision = payload[3]
     checksum_sum = sum(payload[:-1])
@@ -88,11 +127,17 @@ def decode_notification(data: bytes) -> Optional[dict[str, Any]]:
         "message_type": f"0x{message_type:02X}",
         "device_type": f"0x{device_type:02X}",
         "button_pressed": bool(device_type & 0x01),
+        "has_measurement": has_measurement,
         "raw": raw_length,
         "length_cm": _round_measurement(raw_cm, point_cm),
         "length_mm": round(raw_length / 10.0, 1) if has_measurement else 0.0,
         "length_inch": inches,
         "length_ft": feet,
         "length_ft_in": round(inches - feet * 12, 2),
+        "point_cm": point_cm,
+        "point_inch": point_inches,
+        "measurement_type": payload[4] & 0x03,
+        "body_type": body_type,
+        "unit": unit,
         "checksum_ok": checksum_ok,
     }

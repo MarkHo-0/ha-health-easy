@@ -134,6 +134,39 @@ class BLEServiceTests(unittest.TestCase):
         self.assertEqual(pending[0]["length_cm"], 150.0)
         self.assertEqual(pending[0]["mac_address"], "AA:BB:CC:DD:EE:FF")
 
+    def test_ruler_initialization_writes_after_subscribe_delay(self):
+        address = "AA:BB:CC:DD:EE:FF"
+        characteristic = object()
+
+        class FakeServices:
+            @staticmethod
+            def get_characteristic(characteristic_uuid):
+                assert characteristic_uuid.endswith("feb1-0000-1000-8000-00805f9b34fb")
+                return characteristic
+
+        client = Mock()
+        client.services = FakeServices()
+        client.write_gatt_char = AsyncMock()
+        target = {
+            "kind": "ruler",
+            "write_characteristic": "0000feb1-0000-1000-8000-00805f9b34fb",
+        }
+
+        with (
+            patch("ble_service.asyncio.sleep", new=AsyncMock()) as sleep,
+            patch(
+                "ble_service.er307uwb.build_initialization_packet",
+                return_value=b"initialization",
+            ) as build_packet,
+        ):
+            asyncio.run(self.manager._initialize_device(client, address, target))
+
+        sleep.assert_awaited_once_with(0.3)
+        build_packet.assert_called_once_with()
+        client.write_gatt_char.assert_awaited_once_with(
+            characteristic, b"initialization", response=True
+        )
+
     def test_discovery_expires_after_three_minutes(self):
         with patch("ble_service.time.monotonic", side_effect=[10.0, 189.0, 190.0]):
             self.manager.start_discovery()

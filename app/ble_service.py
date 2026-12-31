@@ -350,6 +350,7 @@ class BLEManager:
                 await self._subscribe(
                     client, address, target["kind"], target["notify_characteristics"]
                 )
+                await self._initialize_device(client, address, target)
                 LOGGER.info("Connected to %s (%s).", target["name"], address)
                 while client.is_connected:
                     await asyncio.sleep(1)
@@ -389,6 +390,24 @@ class BLEManager:
             )
             LOGGER.info("Enabled notification %s for %s.", characteristic, address)
 
+    async def _initialize_device(
+        self, client: BleakClient, address: str, target: dict[str, Any]
+    ) -> None:
+        characteristic_uuid = target.get("write_characteristic")
+        if target["kind"] != "ruler" or characteristic_uuid is None:
+            return
+
+        characteristic = client.services.get_characteristic(characteristic_uuid)
+        if characteristic is None:
+            error = f"Required write characteristic {characteristic_uuid} not found."
+            self._set_status(address, "unsupported_gatt", error)
+            raise BleakError(error)
+
+        await asyncio.sleep(0.3)
+        packet = er307uwb.build_initialization_packet()
+        await client.write_gatt_char(characteristic, packet, response=True)
+        LOGGER.info("Initialized ruler settings for %s.", address)
+
     def status_snapshot_for(self, address: str) -> str:
         with self._state_lock:
             state = self._states.get(address)
@@ -404,6 +423,8 @@ class BLEManager:
                 return
             if not reading["checksum_ok"]:
                 LOGGER.warning("Ignored ruler notification with an invalid checksum.")
+                return
+            if not reading["has_measurement"]:
                 return
             self._collect_ruler_measurement(address, reading)
             return
