@@ -715,13 +715,10 @@ class AppTests(unittest.TestCase):
         webhook_request = urlopen.call_args.args[0]
         self.assertEqual(
             webhook_request.full_url,
-            f"http://supervisor/core/api/webhook/{webhook_id}",
+            f"http://homeassistant:8123/api/webhook/{webhook_id}",
         )
         self.assertEqual(webhook_request.get_method(), "POST")
-        self.assertEqual(
-            webhook_request.get_header("Authorization"),
-            "Bearer test-token",
-        )
+        self.assertIsNone(webhook_request.get_header("Authorization"))
         self.assertEqual(
             json.loads(webhook_request.data),
             {
@@ -733,7 +730,7 @@ class AppTests(unittest.TestCase):
             },
         )
 
-    def test_webhook_accepts_supervisor_wrapped_response(self):
+    def test_webhook_accepts_wrapped_response(self):
         response = Mock()
         response.__enter__ = Mock(return_value=response)
         response.__exit__ = Mock(return_value=False)
@@ -753,7 +750,7 @@ class AppTests(unittest.TestCase):
 
     def test_unconfigured_integration_reports_actionable_webhook_error(self):
         error = main.HTTPError(
-            "http://supervisor/core/api/webhook/test",
+            "http://homeassistant:8123/api/webhook/test",
             404,
             "Not Found",
             {},

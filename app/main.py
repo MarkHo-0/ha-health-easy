@@ -238,7 +238,7 @@ def _webhook_request(endpoint, payload, token):
 def call_home_assistant_webhook(payload):
     webhook_id = home_assistant_webhook_id()
     token = os.environ["SUPERVISOR_TOKEN"]
-    endpoint = f"http://supervisor/core/api/webhook/{webhook_id}"
+    endpoint = f"http://homeassistant:8123/api/webhook/{webhook_id}"
     try:
         with urlopen(
             _webhook_request(endpoint, payload, token), timeout=10
@@ -259,7 +259,7 @@ def call_home_assistant_webhook(payload):
             f"Home Assistant returned HTTP {error.code}.",
         )
         raise HomeAssistantSyncError(
-            f"Home Assistant webhook proxy returned HTTP {error.code}."
+            f"Home Assistant internal webhook returned HTTP {error.code}."
         ) from error
     except URLError as error:
         _set_home_assistant_integration_state(
@@ -267,7 +267,7 @@ def call_home_assistant_webhook(payload):
             "Home Assistant is unreachable.",
         )
         raise HomeAssistantSyncError(
-            f"Could not reach Home Assistant through the Supervisor proxy: {error.reason}."
+            f"Could not reach the Home Assistant internal webhook: {error.reason}."
         ) from error
     except (TimeoutError, OSError) as error:
         _set_home_assistant_integration_state(
@@ -275,7 +275,7 @@ def call_home_assistant_webhook(payload):
             "Home Assistant response was incomplete.",
         )
         raise HomeAssistantSyncError(
-            "Home Assistant webhook proxy returned an incomplete response."
+            "Home Assistant internal webhook returned an incomplete response."
         ) from error
 
     try:
@@ -287,7 +287,7 @@ def call_home_assistant_webhook(payload):
             "Home Assistant returned invalid JSON.",
         )
         raise HomeAssistantSyncError(
-            f"Home Assistant webhook proxy returned invalid JSON ({preview})."
+            f"Home Assistant internal webhook returned invalid JSON ({preview})."
         ) from error
 
     if (
