@@ -3,7 +3,7 @@
   margin: 10px 0;
   padding-left: 20px;
   overflow-y: auto;
-  color: #53627a;
+  color: var(--secondary-text-color);
   font-size: 12px;
 }
 
@@ -13,8 +13,8 @@
   padding: 10px 12px;
   border: 0;
   border-radius: 9px;
-  background: #315fbd;
-  color: white;
+  background: var(--primary-color);
+  color: var(--primary-text-on-primary);
   font: inherit;
   font-size: 13px;
   font-weight: 650;
@@ -22,7 +22,7 @@
 }
 
 .confirm-button:disabled {
-  background: #dce3ed;
-  color: #758196;
+  background: var(--disabled-background-color);
+  color: var(--disabled-text-color);
   cursor: default;
 }

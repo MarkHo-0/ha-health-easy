@@ -1,6 +1,6 @@
 name: "Health Easy"
 slug: "health_easy"
-version: "0.1.3"
+version: "0.1.4"
 stage: experimental
 description: "Fully local, multi-user Home Assistant health-device management. Add devices with dedicated pages and data storage, avoiding many HA sensors. Supports two models reverse-engineered from APKs and BLE captures; more device contributions welcome."
 url: "https://github.com/MarkHo-0/ha-health-easy"

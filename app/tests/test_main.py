@@ -23,6 +23,7 @@ class AppTests(unittest.TestCase):
 
         self.assertEqual(response.status_code, 200)
         self.assertIn(b'<html lang="en">', response.data)
+        self.assertIn(b'<meta name="color-scheme" content="light dark">', response.data)
         self.assertIn(b'href="static/app.css"', response.data)
         self.assertIn(b'src="static/i18n/en.js"', response.data)
         self.assertIn(b'src="static/i18n.js"', response.data)
@@ -40,7 +41,17 @@ class AppTests(unittest.TestCase):
             encoding="utf-8"
         )
 
+        self.assertIn("apk add --no-cache bluez python3 py3-pip", dockerfile)
         self.assertIn("COPY *.py schema.sql ./", dockerfile)
+
+    def test_theme_follows_system_dark_mode(self):
+        stylesheet = (Path(__file__).parents[1] / "static" / "app.css").read_text(
+            encoding="utf-8"
+        )
+
+        self.assertIn("color-scheme: light dark", stylesheet)
+        self.assertIn("@media (prefers-color-scheme: dark)", stylesheet)
+        self.assertIn("--card-background-color: #1c1f26", stylesheet)
 
     def test_app_uses_home_assistant_language(self):
         with patch.object(main, "home_assistant_language", return_value="zh-Hant"):

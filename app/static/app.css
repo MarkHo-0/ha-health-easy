@@ -1,8 +1,47 @@
 :root {
-  color-scheme: light;
-  font-family: Inter, ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif;
-  color: #17233c;
-  background: #f3f6fb;
+  color-scheme: light dark;
+  font-family: "Roboto", "Noto Sans", ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif;
+  --primary-color: #315fbd;
+  --primary-text-color: #17233c;
+  --secondary-text-color: #65728a;
+  --primary-background-color: #f3f6fb;
+  --card-background-color: #fff;
+  --secondary-background-color: #fafbfd;
+  --disabled-background-color: #dce3ed;
+  --disabled-text-color: #758196;
+  --divider-color: #e4eaf3;
+  --subtle-border-color: #d5deeb;
+  --surface-muted-color: #eef2f8;
+  --primary-text-on-primary: #fff;
+  --success-color: #13744b;
+  --success-background-color: #e5f5ec;
+  --error-color: #b33232;
+  --error-background-color: #fff0ef;
+  --panel-shadow: 0 18px 50px #263b5b12;
+  color: var(--primary-text-color);
+  background: var(--primary-background-color);
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --primary-color: #4c9aff;
+    --primary-text-color: #e8edf5;
+    --secondary-text-color: #aeb8c7;
+    --primary-background-color: #111318;
+    --card-background-color: #1c1f26;
+    --secondary-background-color: #22262e;
+    --disabled-background-color: #353b46;
+    --disabled-text-color: #858e9d;
+    --divider-color: #363c47;
+    --subtle-border-color: #424a57;
+    --surface-muted-color: #292e37;
+    --primary-text-on-primary: #07111f;
+    --success-color: #70d6a2;
+    --success-background-color: #173629;
+    --error-color: #ff9a95;
+    --error-background-color: #41201f;
+    --panel-shadow: 0 18px 50px #0006;
+  }
 }
 
 * {
@@ -20,14 +59,14 @@ body {
 .panel {
   width: min(100%, 760px);
   padding: 40px;
-  background: #fff;
-  border: 1px solid #e3e9f2;
+  background: var(--card-background-color);
+  border: 1px solid var(--divider-color);
   border-radius: 20px;
-  box-shadow: 0 18px 50px #263b5b12;
+  box-shadow: var(--panel-shadow);
 }
 
 .eyebrow {
-  color: #5574ad;
+  color: var(--primary-color);
   font-size: 12px;
   font-weight: 750;
   letter-spacing: 0.12em;
@@ -41,27 +80,27 @@ h1 {
 
 .intro {
   margin: 0;
-  color: #65728a;
+  color: var(--secondary-text-color);
 }
 
 .database-state {
   margin: 24px 0 12px;
-  color: #65728a;
+  color: var(--secondary-text-color);
   font-size: 13px;
 }
 
 .device-connection-state {
   margin: 12px 0;
-  color: #65728a;
+  color: var(--secondary-text-color);
   font-size: 13px;
 }
 
 .device-connection-state.connected {
-  color: #198754;
+  color: var(--success-color);
 }
 
 .device-connection-state.error {
-  color: #b42318;
+  color: var(--error-color);
 }
 
 .devices {
@@ -73,15 +112,15 @@ h1 {
 .discovery-card {
   margin: 22px 0 14px;
   padding: 18px;
-  border: 1px solid #dfe7f3;
+  border: 1px solid var(--divider-color);
   border-radius: 14px;
-  background: #f7f9fd;
+  background: var(--secondary-background-color);
 }
 
 .section-description,
 .empty-state {
   margin: 7px 0 0;
-  color: #65728a;
+  color: var(--secondary-text-color);
   font-size: 13px;
 }
 
@@ -98,8 +137,8 @@ h1 {
 }
 
 .action-button {
-  background: #315fbd;
-  color: #fff;
+  background: var(--primary-color);
+  color: var(--primary-text-on-primary);
 }
 
 .measure-link {
@@ -111,7 +150,7 @@ h1 {
 .page-back {
   display: inline-block;
   margin-bottom: 20px;
-  color: #315fbd;
+  color: var(--primary-color);
   font-size: 13px;
   text-decoration: none;
 }
@@ -129,7 +168,7 @@ h1 {
   display: grid;
   gap: 10px;
   margin-top: 20px;
-  color: #53627a;
+  color: var(--secondary-text-color);
   font-size: 14px;
 }
 
@@ -154,22 +193,22 @@ h1 {
   flex: 0 0 auto;
   border-radius: 50%;
   object-fit: cover;
-  background: #e9edf3;
+  background: var(--surface-muted-color);
 }
 
 .person-binding select {
   width: 100%;
   padding: 10px 12px;
-  border: 1px solid #d5deeb;
+  border: 1px solid var(--subtle-border-color);
   border-radius: 9px;
-  background: #fff;
+  background: var(--card-background-color);
   color: inherit;
   font: inherit;
 }
 
 .secondary-button {
-  background: #e9edf3;
-  color: #44516a;
+  background: var(--surface-muted-color);
+  color: var(--primary-text-color);
 }
 
 .action-button:disabled,
@@ -190,14 +229,14 @@ h1 {
   align-items: center;
   justify-content: space-between;
   padding: 12px;
-  border: 1px solid #e4eaf3;
+  border: 1px solid var(--divider-color);
   border-radius: 10px;
-  background: #fff;
+  background: var(--card-background-color);
 }
 
 .candidate-card p {
   margin: 5px 0 0;
-  color: #65728a;
+  color: var(--secondary-text-color);
   font-size: 12px;
   overflow-wrap: anywhere;
 }
@@ -210,9 +249,9 @@ h1 {
 .device-card {
   min-width: 0;
   padding: 18px;
-  border: 1px solid #e4eaf3;
+  border: 1px solid var(--divider-color);
   border-radius: 14px;
-  background: #fafbfd;
+  background: var(--secondary-background-color);
 }
 
 .device-heading {
@@ -231,30 +270,30 @@ h1 {
   flex: 0 0 auto;
   padding: 5px 8px;
   border-radius: 999px;
-  background: #e9edf3;
-  color: #5a6678;
+  background: var(--surface-muted-color);
+  color: var(--secondary-text-color);
   font-size: 12px;
 }
 
 .device-state.connected {
-  background: #e5f5ec;
-  color: #13744b;
+  background: var(--success-background-color);
+  color: var(--success-color);
 }
 
 .device-state.error {
-  background: #fff0ef;
-  color: #b33232;
+  background: var(--error-background-color);
+  color: var(--error-color);
 }
 
 .device-address,
 .note {
-  color: #65728a;
+  color: var(--secondary-text-color);
   font-size: 14px;
 }
 
 .device-sync-state {
   margin: 0;
-  color: #65728a;
+  color: var(--secondary-text-color);
   font-size: 12px;
 }
 
@@ -274,7 +313,7 @@ h1 {
 .reading-meta {
   min-height: 18px;
   margin: 8px 0 0;
-  color: #65728a;
+  color: var(--secondary-text-color);
   font-size: 12px;
 }
 
@@ -289,7 +328,16 @@ h1 {
 code {
   padding: 2px 5px;
   border-radius: 5px;
-  background: #eef2f8;
+  background: var(--surface-muted-color);
+}
+
+.action-button:focus-visible,
+.secondary-button:focus-visible,
+.confirm-button:focus-visible,
+a:focus-visible,
+select:focus-visible {
+  outline: 3px solid color-mix(in srgb, var(--primary-color) 40%, transparent);
+  outline-offset: 2px;
 }
 
 @media (max-width: 560px) {
