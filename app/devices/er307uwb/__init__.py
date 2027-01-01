@@ -22,6 +22,7 @@ MEASURE_TEMPLATE = "er307uwb_measure.html"
 RESULT_TEMPLATE = "er307uwb_result.html"
 INITIALIZATION_DELAY_SECONDS = 0.3
 INITIALIZATION_WRITE_RESPONSE = True
+MAX_RAW_LENGTH = 35000
 
 DEVICE = {
     "id": "ruler",
@@ -158,6 +159,6 @@ def process_notification(
         return [], [], f"Malformed ruler notification ({len(data)} bytes)."
     if not reading["checksum_ok"]:
         return [], [], "Ruler notification checksum mismatch."
-    if not reading["has_measurement"]:
+    if not reading["has_measurement"] or reading["raw"] > MAX_RAW_LENGTH:
         return [], [], None
     return [reading], [], None

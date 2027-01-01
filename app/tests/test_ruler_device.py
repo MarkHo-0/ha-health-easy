@@ -4,6 +4,7 @@ from devices.er307uwb import (
     build_initialization_packet,
     decode_notification,
     matches_advertisement,
+    process_notification,
 )
 
 
@@ -71,6 +72,17 @@ class RulerDeviceTests(unittest.TestCase):
         )
 
         self.assertEqual(packet[9:11], b"\x81\x2C")
+
+    def test_ignores_measurements_above_apk_max_length(self):
+        payload = bytearray(b"\xA0" + (35001).to_bytes(2, "big") + b"\x09\x00")
+        payload.append((1 << 5) | (sum(payload) & 0x1F))
+        frames, write_packets, error = process_notification(
+            None, b"\xAC\x53" + bytes(payload)
+        )
+
+        self.assertEqual(frames, [])
+        self.assertEqual(write_packets, [])
+        self.assertIsNone(error)
 
 
 if __name__ == "__main__":
