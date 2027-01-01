@@ -4,7 +4,7 @@ import logging
 import re
 from typing import Any
 
-from homeassistant.components.sensor import SensorEntity
+from homeassistant.components.event import EventDeviceClass, EventEntity
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers import device_registry as dr
@@ -26,10 +26,10 @@ async def async_setup_entry(
     async_add_entities: AddConfigEntryEntitiesCallback,
 ) -> None:
     entry_data = hass.data[DOMAIN][entry.entry_id]
-    entities: dict[str, HealthEasyConfirmButtonSensor] = {}
+    entities: dict[str, HealthEasyConfirmButtonEvent] = {}
 
     @callback
-    def add_device(device: dict[str, Any]) -> None:
+    def add_device(device: dict[str, Any]) -> HealthEasyConfirmButtonEvent | None:
         address = device.get("mac_address")
         model = device.get("model")
         if (
@@ -37,14 +37,16 @@ async def async_setup_entry(
             or not MAC_PATTERN.fullmatch(address)
             or model != RULER_MODEL
         ):
-            return
+            return None
         normalized_address = address.upper()
-        if normalized_address in entities:
-            return
-        entity = HealthEasyConfirmButtonSensor(entry_data, device)
+        existing = entities.get(normalized_address)
+        if existing is not None:
+            return existing
+        entity = HealthEasyConfirmButtonEvent(device)
         entities[normalized_address] = entity
         async_add_entities([entity])
-        LOGGER.info("Adding Confirm Button entity for %s.", normalized_address)
+        LOGGER.info("Adding Confirm Button event entity for %s.", normalized_address)
+        return entity
 
     device_registry = dr.async_get(hass)
     for registered_device in device_registry.devices.values():
@@ -74,9 +76,10 @@ async def async_setup_entry(
     )
 
     @callback
-    def update_button(address: str, _event_type: str) -> None:
+    def update_button(address: str, event_type: str) -> None:
         normalized_address = address.upper()
         entity = entities.get(normalized_address)
+        is_new = False
         if entity is None:
             registered_device = device_registry.async_get_device(
                 {(DOMAIN, normalized_address)}
@@ -87,7 +90,7 @@ async def async_setup_entry(
                 or registered_device.model != RULER_MODEL
             ):
                 return
-            add_device(
+            entity = add_device(
                 {
                     "mac_address": normalized_address,
                     "name": registered_device.name or normalized_address,
@@ -96,22 +99,34 @@ async def async_setup_entry(
                     "model": registered_device.model,
                 }
             )
-            return
-        entity.async_write_ha_state()
+            if entity is None:
+                return
+            is_new = True
+        event = entry_data["button_events"].get(normalized_address)
+        attributes = (
+            {
+                "duration_seconds": event["duration_seconds"],
+                "sequence": event["sequence"],
+            }
+            if isinstance(event, dict)
+            else None
+        )
+        entity.trigger_button_event(event_type, attributes, write_state=not is_new)
 
     entry.async_on_unload(
         async_dispatcher_connect(hass, SIGNAL_CONFIRM_BUTTON, update_button)
     )
 
 
-class HealthEasyConfirmButtonSensor(SensorEntity):
+class HealthEasyConfirmButtonEvent(EventEntity):
+    _attr_device_class = EventDeviceClass.BUTTON
+    _attr_event_types = ["pressed", "long_pressed"]
     _attr_has_entity_name = True
     _attr_icon = "mdi:gesture-tap-button"
     _attr_name = "Confirm Button"
     _attr_should_poll = False
 
-    def __init__(self, entry_data: dict[str, Any], device: dict[str, Any]) -> None:
-        self._entry_data = entry_data
+    def __init__(self, device: dict[str, Any]) -> None:
         self._address = device["mac_address"].upper()
         self._name = device["name"]
         self._manufacturer = device["manufacturer"]
@@ -124,14 +139,14 @@ class HealthEasyConfirmButtonSensor(SensorEntity):
             model=self._model,
         )
 
-    @property
-    def native_value(self) -> str:
-        event = self._entry_data["button_events"].get(self._address)
-        return event["event_type"] if event is not None else "idle"
-
-    @property
-    def extra_state_attributes(self) -> dict[str, Any]:
-        event = self._entry_data["button_events"].get(self._address)
-        if event is None:
-            return {}
-        return dict(event)
+    @callback
+    def trigger_button_event(
+        self,
+        event_type: str,
+        attributes: dict[str, Any] | None = None,
+        *,
+        write_state: bool = True,
+    ) -> None:
+        self._trigger_event(event_type, attributes)
+        if write_state:
+            self.async_write_ha_state()

@@ -168,6 +168,12 @@ class HomeAssistantButtonListener:
 
             try:
                 self._send_button_event(address, event_type, duration)
+                LOGGER.info(
+                    "Queued Home Assistant confirm button %s for %s (duration=%.2fs).",
+                    event_type,
+                    address,
+                    duration,
+                )
             except Exception as error:
                 LOGGER.warning(
                     "Could not update Home Assistant confirm button %s for %s: %s",

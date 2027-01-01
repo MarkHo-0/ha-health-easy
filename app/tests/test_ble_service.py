@@ -348,6 +348,53 @@ class BLEServiceTests(unittest.TestCase):
         for call in emit.call_args_list:
             self.assertEqual(call.kwargs["event_type"], "pressed")
 
+    def test_ruler_unlocked_frame_does_not_extend_release_timer(self):
+        address = "AA:BB:CC:DD:EE:FF"
+        reading = {
+            "length_cm": 150.0,
+            "length_mm": 1500.0,
+            "length_inch": 59.06,
+            "length_ft": 4,
+            "length_ft_in": 11.06,
+        }
+        scheduled = []
+
+        class FakeTimer:
+            def __init__(self, _interval, function, args=()):
+                self.function = function
+                self.args = args
+                self.daemon = False
+                self.cancelled = False
+                scheduled.append(self)
+
+            def start(self):
+                pass
+
+            def cancel(self):
+                self.cancelled = True
+
+        with (
+            patch("ble_service.threading.Timer", side_effect=FakeTimer),
+            patch("ble_service.time.monotonic", side_effect=[100.0, 100.2]),
+            patch("ble_service.event_bus.emit") as emit,
+        ):
+            self.manager._collect_ruler_measurement(
+                address, {**reading, "button_pressed": True}
+            )
+            self.manager._collect_ruler_measurement(
+                address, {**reading, "button_pressed": False}
+            )
+            self.assertEqual(len(scheduled), 1)
+            self.assertFalse(scheduled[0].cancelled)
+            scheduled[0].function(*scheduled[0].args)
+
+        emit.assert_called_once_with(
+            "confirm_button",
+            mac_address=address,
+            event_type="pressed",
+            duration_seconds=0.0,
+        )
+
     def test_ruler_disconnect_flushes_pending_short_press(self):
         address = "AA:BB:CC:DD:EE:FF"
         reading = {

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import re
 from pathlib import Path
 
@@ -28,6 +29,7 @@ from .const import (
 
 MAC_PATTERN = re.compile(r"^(?:[0-9A-Fa-f]{2}:){5}[0-9A-Fa-f]{2}$")
 SUPPORTED_MODELS = {"FG2415LB": "scale", "ER307UWB": "ruler"}
+LOGGER = logging.getLogger(__name__)
 INTEGRATION_VERSION = json.loads(
     Path(__file__).with_name("manifest.json").read_text(encoding="utf-8")
 )["version"]
@@ -305,6 +307,13 @@ async def async_handle_device(
             "sequence": previous.get("sequence", 0) + 1,
         }
         entry_data["button_events"][normalized_address] = event
+        LOGGER.info(
+            "Confirm button event received for %s: %s (duration=%.2fs, seq=%s).",
+            normalized_address,
+            event_type,
+            event["duration_seconds"],
+            event["sequence"],
+        )
         async_dispatcher_send(
             hass, SIGNAL_CONFIRM_BUTTON, normalized_address, event_type
         )

@@ -132,13 +132,18 @@ class HomeAssistantOnlineSensorTests(unittest.IsolatedAsyncioTestCase):
         for listener in callbacks.values():
             self.assertTrue(getattr(listener, "_hass_callback", False))
 
-    async def test_confirm_button_event_updates_ruler_sensor(self):
+    async def test_confirm_button_event_updates_ruler_event_entity(self):
         address = "C0:60:50:00:61:19"
         callbacks = {}
         added_entities = []
 
-        class FakeSensorEntity:
+        class FakeEventEntity:
             state_writes = 0
+
+            def _trigger_event(self, event_type, event_attributes=None):
+                if not hasattr(self, "triggered"):
+                    self.triggered = []
+                self.triggered.append((event_type, event_attributes))
 
             def async_write_ha_state(self):
                 self.state_writes += 1
@@ -161,8 +166,8 @@ class HomeAssistantOnlineSensorTests(unittest.IsolatedAsyncioTestCase):
         entry_data = {
             "button_events": {
                 address: {
-                    "event_type": "long_pressed",
-                    "duration_seconds": 1.2,
+                    "event_type": "pressed",
+                    "duration_seconds": 0.2,
                     "sequence": 1,
                 }
             }
@@ -177,9 +182,10 @@ class HomeAssistantOnlineSensorTests(unittest.IsolatedAsyncioTestCase):
         modules = {
             "homeassistant": _module("homeassistant"),
             "homeassistant.components": _module("homeassistant.components"),
-            "homeassistant.components.sensor": _module(
-                "homeassistant.components.sensor",
-                SensorEntity=FakeSensorEntity,
+            "homeassistant.components.event": _module(
+                "homeassistant.components.event",
+                EventDeviceClass=types.SimpleNamespace(BUTTON="button"),
+                EventEntity=FakeEventEntity,
             ),
             "homeassistant.config_entries": _module(
                 "homeassistant.config_entries", ConfigEntry=object
@@ -217,14 +223,14 @@ class HomeAssistantOnlineSensorTests(unittest.IsolatedAsyncioTestCase):
             Path(__file__).resolve().parents[2]
             / "custom_components"
             / "health_easy"
-            / "sensor.py"
+            / "event.py"
         )
         spec = importlib.util.spec_from_file_location(
-            "health_easy_confirm_test.sensor", source
+            "health_easy_confirm_test.event", source
         )
         self.assertIsNotNone(spec)
         self.assertIsNotNone(spec.loader)
-        sensor_module = importlib.util.module_from_spec(spec)
+        event_module = importlib.util.module_from_spec(spec)
 
         with patch.dict(
             sys.modules,
@@ -234,19 +240,32 @@ class HomeAssistantOnlineSensorTests(unittest.IsolatedAsyncioTestCase):
                 "health_easy_confirm_test.const": const,
             },
         ):
-            spec.loader.exec_module(sensor_module)
-            await sensor_module.async_setup_entry(
+            spec.loader.exec_module(event_module)
+            await event_module.async_setup_entry(
                 hass, entry, lambda entities: added_entities.extend(entities)
             )
             callbacks["health_easy_confirm_button"](
-                address.lower(), "long_pressed"
+                address.lower(), "pressed"
             )
 
         self.assertEqual(len(added_entities), 1)
-        self.assertEqual(added_entities[0].native_value, "long_pressed")
-        self.assertEqual(added_entities[0].extra_state_attributes["sequence"], 1)
-        callbacks["health_easy_confirm_button"](address, "long_pressed")
-        self.assertEqual(added_entities[0].state_writes, 1)
+        entity = added_entities[0]
+        self.assertEqual(
+            entity.triggered,
+            [("pressed", {"duration_seconds": 0.2, "sequence": 1})],
+        )
+        self.assertEqual(entity.state_writes, 0)
+        entry_data["button_events"][address] = {
+            "event_type": "pressed",
+            "duration_seconds": 0.15,
+            "sequence": 2,
+        }
+        callbacks["health_easy_confirm_button"](address, "pressed")
+        self.assertEqual(
+            entity.triggered[-1],
+            ("pressed", {"duration_seconds": 0.15, "sequence": 2}),
+        )
+        self.assertEqual(entity.state_writes, 1)
         for listener in callbacks.values():
             self.assertTrue(getattr(listener, "_hass_callback", False))
 

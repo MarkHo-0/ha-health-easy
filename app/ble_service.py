@@ -801,7 +801,11 @@ class BLEManager:
                 unlocked_since = self._ruler_unlocked_since.get(normalized_address)
                 if unlocked_since is None:
                     self._ruler_unlocked_since[normalized_address] = now
-                    self._schedule_ruler_release_locked(normalized_address)
+                    if (
+                        normalized_address in self._ruler_button_started
+                        and normalized_address not in self._ruler_release_timers
+                    ):
+                        self._schedule_ruler_release_locked(normalized_address)
                 elif now - unlocked_since >= RULER_RELEASE_SECONDS:
                     self._cancel_ruler_release_locked(normalized_address)
                     self._ruler_locked[normalized_address] = False
